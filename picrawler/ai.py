@@ -95,7 +95,15 @@ def load_settings(path=None, environ=None):
     """
     settings = dict(DEFAULTS)
     if path is not None and os.path.exists(path):
-        values = runpy.run_path(path)
+        try:
+            values = runpy.run_path(path)
+        except SyntaxError as e:
+            raise ValueError(
+                f"{path}, line {e.lineno}: this line isn't valid. Text values need "
+                f"quotes, like LOCAL_HOST = \"192.168.1.50\"."
+            ) from e
+        except Exception as e:
+            raise ValueError(f"Can't read {path}: {type(e).__name__}: {e}") from e
         names = {k: v for k, v in values.items() if k.isupper() and not k.startswith("_")}
         unknown = sorted(set(names) - set(DEFAULTS))
         if unknown:
@@ -112,7 +120,31 @@ def load_settings(path=None, environ=None):
     return settings
 
 
+_TEXT_SETTINGS = (
+    "AI_PROVIDER", "LOCAL_HOST", "LOCAL_MODEL", "LOCAL_BASE_URL", "LOCAL_API_KEY",
+    "CLAUDE_MODEL", "CLAUDE_API_KEY", "CLAUDE_EFFORT",
+)
+
+
+def _is_ipv6(host):
+    try:
+        return ipaddress.ip_address(host).version == 6
+    except ValueError:
+        return False
+
+
+def _url_host(host):
+    """A host name as it goes in a URL (IPv6 addresses need brackets)."""
+    return f"[{host}]" if _is_ipv6(host) else host
+
+
 def _validate(settings):
+    for name in _TEXT_SETTINGS:
+        if not isinstance(settings[name], str):
+            raise ValueError(
+                f"{name} must be text in quotes, like {name} = \"...\", "
+                f"not {settings[name]!r}"
+            )
     provider = settings["AI_PROVIDER"]
     if provider not in PROVIDERS:
         raise ValueError(
@@ -121,9 +153,35 @@ def _validate(settings):
     if provider == "openai_compatible" and not settings["LOCAL_BASE_URL"]:
         raise ValueError(
             "AI_PROVIDER 'openai_compatible' needs LOCAL_BASE_URL, for example "
-            "'http://192.168.1.50:1234/v1' (LM Studio) or "
-            "'http://192.168.1.50:8080/v1' (llama.cpp)"
+            "'http://192.168.1.50:13305/v1' (Lemonade) or "
+            "'http://192.168.1.50:1234/v1' (LM Studio)"
         )
+    host = settings["LOCAL_HOST"].strip()
+    if provider == "ollama" and (
+        not host or "/" in host or (":" in host and not _is_ipv6(host))
+    ):
+        raise ValueError(
+            f"LOCAL_HOST is {settings['LOCAL_HOST']!r}; give only the computer's name "
+            f"or IP address, like \"192.168.1.50\". Ollama's port (11434) is added "
+            f"for you."
+        )
+    url = settings["LOCAL_BASE_URL"]
+    if url:
+        parts = urlsplit(url)
+        try:
+            parts.port
+            bad_port = False
+        except ValueError:
+            bad_port = True
+        if parts.scheme not in ("http", "https") or not parts.hostname or bad_port:
+            raise ValueError(
+                f"LOCAL_BASE_URL is {url!r}; write the whole address with http:// and "
+                f"the port, like \"http://192.168.1.50:13305/v1\""
+            )
+    if provider != "claude" and not settings["LOCAL_MODEL"].strip():
+        raise ValueError("LOCAL_MODEL is empty; set the model name the server uses")
+    if provider == "claude" and not settings["CLAUDE_MODEL"].strip():
+        raise ValueError("CLAUDE_MODEL is empty; for example \"claude-haiku-5-5\"")
     if settings["CLAUDE_EFFORT"] not in CLAUDE_EFFORTS:
         raise ValueError(
             f"CLAUDE_EFFORT is {settings['CLAUDE_EFFORT']!r}; use one of: "
@@ -161,7 +219,7 @@ def make_llm(settings=None):
     if provider == "ollama":
         cls = _local_classes()[0]
         return cls(
-            ip=settings["LOCAL_HOST"],
+            ip=settings["LOCAL_HOST"].strip(),
             model=settings["LOCAL_MODEL"],
             api_key=settings["LOCAL_API_KEY"] or "ollama",
             max_messages=settings["MAX_MESSAGES"],
@@ -220,7 +278,7 @@ def _connect(host, port, timeout=CONNECT_TIMEOUT):
             f"Can't find a computer named '{host}'. Check LOCAL_HOST or "
             f"LOCAL_BASE_URL.{_network_hint(host)}"
         ) from e
-    last = None
+    last = OSError("no address found")
     for family, socktype, proto, _, addr in infos:
         try:
             with socket.socket(family, socktype, proto) as s:
@@ -249,7 +307,7 @@ def _connect(host, port, timeout=CONNECT_TIMEOUT):
 
 def _server_url(settings):
     if settings["AI_PROVIDER"] == "ollama":
-        return f"http://{settings['LOCAL_HOST']}:11434"
+        return f"http://{_url_host(settings['LOCAL_HOST'].strip())}:11434"
     return settings["LOCAL_BASE_URL"].rstrip("/")
 
 
@@ -363,8 +421,14 @@ def _local_classes():
     if _LOCAL is not None:
         return _LOCAL
 
-    import requests
-    from sunfounder_voice_assistant.llm import LLM, Ollama
+    try:
+        import requests
+        from sunfounder_voice_assistant.llm import LLM, Ollama
+    except ImportError as e:
+        raise AISetupError(
+            f"A local AI needs SunFounder's voice assistant library, which comes "
+            f"with robot_hat ({e}). Install robot_hat as in the PiCrawler guide."
+        ) from e
 
     class _LocalMixin:
         # SunFounder's base class drops the oldest message once the history is
@@ -390,6 +454,40 @@ def _local_classes():
         def _request_kwargs(self, kwargs):
             return kwargs
 
+        def chat(self, stream=False, **kwargs):
+            # SunFounder's class reads an error reply as an empty answer, or
+            # fails on an error it can't parse; say what the server said.
+            response = super().chat(stream, **kwargs)
+            if response.status_code in (401, 403):
+                raise AISetupError(
+                    f"The AI server at {self.url} refused the API key (HTTP "
+                    f"{response.status_code}). Set LOCAL_API_KEY to the same value "
+                    f"as the server's key (Lemonade: LEMONADE_API_KEY)."
+                )
+            if response.status_code >= 400:
+                raise AISetupError(
+                    f"The AI server at {self.url} answered HTTP "
+                    f"{response.status_code}: {response.text[:300]}"
+                )
+            return response
+
+        def _guard(self, pieces, before):
+            # Turn a dropped connection, or an error the server sends in the
+            # middle of an answer, into AISetupError and forget the turn.
+            try:
+                yield from pieces
+            except requests.RequestException as e:
+                self.messages[:] = before
+                raise AISetupError(
+                    f"Lost the connection to the AI server at {self.url} while it "
+                    f"was answering ({type(e).__name__})."
+                ) from e
+            except Exception as e:
+                if type(e) is not Exception:  # SunFounder raises plain Exception
+                    raise
+                self.messages[:] = before
+                raise AISetupError(f"The AI server at {self.url} reported: {e}") from e
+
         def prompt(self, msg, image_path=None, stream=False, **kwargs):
             # Fail within seconds if the AI computer is off, asleep or offline.
             try:
@@ -398,19 +496,27 @@ def _local_classes():
                 raise AISetupError(
                     f"{e} (Not switching to Claude: there is no automatic fallback.)"
                 ) from e.__cause__
+            if isinstance(msg, list):
+                msg = list(msg)  # don't change the caller's list
             before = list(self.messages)
             try:
-                return super().prompt(
+                result = super().prompt(
                     msg, image_path=image_path, stream=stream,
                     **self._request_kwargs(kwargs),
                 )
-            except requests.ConnectionError as e:
+            except requests.RequestException as e:
                 self.messages[:] = before
                 raise AISetupError(
                     f"Can't reach the local AI server at {self.url}. "
                     f"Is it running, and is the address right? "
                     f"(Not switching to Claude: there is no automatic fallback.)"
                 ) from e
+            except AISetupError:
+                self.messages[:] = before
+                raise
+            if stream:
+                return self._guard(result, before)
+            return result
 
         def _get(self, url):
             _connect(*_host_port(url))
@@ -445,14 +551,16 @@ def _local_classes():
         """A model served by Ollama (``ollama serve``), on this Pi or on the network."""
 
         def __init__(self, ip="localhost", model=None, api_key="ollama", **kwargs):
-            super().__init__(ip=ip, model=model, api_key=api_key, **kwargs)
-            self.server = f"http://{ip}:11434"
+            super().__init__(ip=_url_host(ip), model=model, api_key=api_key, **kwargs)
+            self.server = f"http://{_url_host(ip)}:11434"
 
         def check(self):
             """Make sure the server answers and has the model pulled."""
             data = self._get(f"{self.server}/api/tags")
             names = set()
-            for m in data.get("models", []):
+            for m in data.get("models") or []:
+                if not isinstance(m, dict):
+                    continue
                 for key in ("name", "model"):
                     if m.get(key):
                         names.add(m[key])
@@ -476,7 +584,7 @@ def _local_classes():
         def check(self):
             """Make sure the server answers; warn if it doesn't list the model."""
             data = self._get(f"{self.base_url}/models")
-            ids = [m.get("id") for m in data.get("data", []) if isinstance(m, dict)]
+            ids = [m.get("id") for m in data.get("data") or [] if isinstance(m, dict)]
             if ids and self.model not in ids:
                 # llama.cpp serves whatever model it was started with and lists
                 # it under its file name, so this is only a warning.

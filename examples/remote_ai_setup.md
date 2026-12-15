@@ -43,7 +43,8 @@ same setting works everywhere.
    lemonade config set host=0.0.0.0
    ```
 
-   Then restart Lemonade: right-click its tray icon, quit, and open it again.
+   Then restart Lemonade (quit it and start it again), so the change takes
+   effect.
 
 4. **Set an API key** (strongly recommended). With `host=0.0.0.0`, anyone who
    can reach the PC could otherwise use Lemonade, including its controls for
@@ -138,5 +139,6 @@ same setting works everywhere.
 | refused the API key | `LOCAL_API_KEY` doesn't match `LEMONADE_API_KEY` on the PC |
 | doesn't list a model named ... | `LOCAL_MODEL` doesn't match a name from `lemonade list` |
 
-If the PC can't be reached, the robot reports it within a few seconds. It
-never switches to Claude by itself.
+If the PC can't be reached while the robot is running, the robot says "Sorry,
+I can't reach my AI right now", prints the reason, and keeps listening, so it
+picks up again once the PC is back. It never switches to Claude by itself.

@@ -1,5 +1,6 @@
 from picrawler.voice_assistant import VoiceAssistant
 from picrawler import Picrawler
+from picrawler.ai import AISetupError
 import time
 import queue
 import threading
@@ -80,6 +81,18 @@ class VoiceActiveCrawler(VoiceAssistant):
 
     def before_think(self, text):
         pass
+
+    # Spoken when the AI can't answer (its computer is asleep, the network
+    # dropped, a key is wrong...). The robot then keeps listening, instead of
+    # the whole program stopping on the error.
+    AI_ERROR_REPLY = "Sorry, I can't reach my AI right now."
+
+    def think(self, text, disable_image=False):
+        try:
+            return super().think(text, disable_image=disable_image)
+        except AISetupError as e:
+            print(f"\033[31mAI problem: {e}\033[m", flush=True)
+            return self.AI_ERROR_REPLY
 
     def parse_response(self, text):
         result = text.strip().split('ACTIONS: ')

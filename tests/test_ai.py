@@ -644,3 +644,157 @@ def test_diagnose_claude_skips_paid_reply(server, monkeypatch):
 ])
 def test_tailscale_detection(host, expected):
     assert ai._looks_like_tailscale(host) is expected
+
+
+# ── review fixes ─────────────────────────────────────────────────────────
+
+
+def test_chat_wrong_key_is_clear_and_rolled_back(server):
+    # Lemonade-style error: "error" is a string, which SunFounder's class
+    # failed on with a TypeError.
+    server.routes[("POST", "/v1/chat/completions")] = (401, "application/json", json.dumps({"error": "Invalid API key"}))
+    llm = make_openai(server, LOCAL_API_KEY="wrong")
+    with pytest.raises(ai.AISetupError, match="refused the API key.*LEMONADE_API_KEY"):
+        llm.prompt("hi", stream=True)
+    assert llm.messages == []
+
+
+def test_chat_http_error_page_is_not_a_silent_empty_reply(server):
+    server.routes[("POST", "/v1/chat/completions")] = (502, "text/html", "<html>Bad Gateway</html>")
+    llm = make_openai(server)
+    with pytest.raises(ai.AISetupError, match="HTTP 502.*Bad Gateway"):
+        llm.prompt("hi", stream=True)
+    assert llm.messages == []
+
+
+def test_chat_model_error_rolled_back(server):
+    server.routes[("POST", "/v1/chat/completions")] = (404, "application/json", json.dumps({"error": {"message": "model m not found"}}))
+    llm = make_openai(server)
+    llm.set_instructions("Be a spider.")
+    with pytest.raises(ai.AISetupError, match="HTTP 404.*model m not found"):
+        llm.prompt("hi", stream=True)
+    assert llm.messages == [{"role": "system", "content": "Be a spider."}]
+
+
+def test_ollama_error_inside_stream_rolled_back(server):
+    body = json.dumps({"message": {"content": "Hel"}}) + "\n" + json.dumps({"error": "out of memory"}) + "\n"
+    server.routes[("POST", "/api/chat")] = (200, "application/x-ndjson", body)
+    llm = make_ollama(server)
+    with pytest.raises(ai.AISetupError, match="reported: out of memory"):
+        collect(llm.prompt("hi", stream=True))
+    assert llm.messages == []
+
+
+def test_connection_lost_mid_answer(server, monkeypatch):
+    import requests
+    server.routes[("POST", "/v1/chat/completions")] = (200, "text/event-stream", openai_stream("a", "b"))
+    llm = make_openai(server)
+
+    def broken(self, response):
+        yield "a"
+        raise requests.exceptions.ChunkedEncodingError("connection dropped")
+
+    monkeypatch.setattr(type(llm), "_stream_response", broken)
+    with pytest.raises(ai.AISetupError, match="Lost the connection.*ChunkedEncodingError"):
+        collect(llm.prompt("hi", stream=True))
+    assert llm.messages == []
+
+
+def test_other_errors_in_stream_are_not_hidden(server, monkeypatch):
+    server.routes[("POST", "/v1/chat/completions")] = (200, "text/event-stream", openai_stream("a"))
+    llm = make_openai(server)
+
+    def buggy(self, response):
+        yield "a"
+        raise KeyError("bug")
+
+    monkeypatch.setattr(type(llm), "_stream_response", buggy)
+    with pytest.raises(KeyError):
+        collect(llm.prompt("hi", stream=True))
+
+
+def test_prompt_list_does_not_change_callers_list(server):
+    server.routes[("POST", "/v1/chat/completions")] = (200, "text/event-stream", openai_stream("ok"))
+    llm = make_openai(server)
+    mine = [{"role": "user", "content": "x"}]
+    collect(llm.prompt(mine, stream=True))
+    assert mine == [{"role": "user", "content": "x"}]
+    assert llm.messages[-1] == {"role": "assistant", "content": "ok"}
+
+
+@pytest.mark.parametrize("models", [None, ["junk"], [{"name": None}]])
+def test_ollama_check_odd_model_lists(server, models):
+    server.routes[("GET", "/api/tags")] = (200, "application/json", json.dumps({"models": models}))
+    with pytest.raises(ai.AISetupError, match="doesn't have the model"):
+        make_ollama(server).check()
+
+
+@pytest.mark.parametrize("text, match", [
+    ('LOCAL_HOST = 192.168.1.50\n', r"line 1.*need quotes"),
+    ('LOCAL_HOST = undefined_name\n', r"Can't read .*NameError"),
+    ('LOCAL_HOST = "192.168.1.50:11434"\n', "only the computer's name"),
+    ('LOCAL_HOST = "http://pc"\n', "only the computer's name"),
+    ('LOCAL_HOST = ""\n', "only the computer's name"),
+    ('AI_PROVIDER = "openai_compatible"\nLOCAL_BASE_URL = "gaming-pc:13305/v1"\n', "with http://"),
+    ('AI_PROVIDER = "openai_compatible"\nLOCAL_BASE_URL = "http://pc:port/v1"\n', "with http://"),
+    ('AI_PROVIDER = "openai_compatible"\nLOCAL_BASE_URL = 13305\n', "must be text in quotes"),
+    ('LOCAL_MODEL = " "\n', "LOCAL_MODEL is empty"),
+    ('AI_PROVIDER = "claude"\nCLAUDE_MODEL = ""\n', "CLAUDE_MODEL is empty"),
+    ('CLAUDE_API_KEY = None\n', "must be text in quotes"),
+])
+def test_more_bad_settings(tmp_path, text, match):
+    p = tmp_path / "ai_settings.py"
+    p.write_text(text)
+    with pytest.raises(ValueError, match=match):
+        ai.load_settings(str(p), environ={})
+
+
+def test_good_hosts_accepted(tmp_path):
+    for host in ("192.168.1.50", "gaming-pc", "gaming-pc.tail1234.ts.net", "fd7a:115c:a1e0::1"):
+        ai._validate({**ai.DEFAULTS, "LOCAL_HOST": host})
+    # Claude doesn't use LOCAL_HOST, so it isn't checked there.
+    ai._validate({**ai.DEFAULTS, "AI_PROVIDER": "claude", "LOCAL_HOST": ""})
+
+
+def test_ipv6_ollama_address():
+    llm = ai.make_llm({"AI_PROVIDER": "ollama", "LOCAL_HOST": "fd7a:115c:a1e0::1"})
+    assert llm.url == "http://[fd7a:115c:a1e0::1]:11434/api/chat"
+    assert ai._server_url({**ai.DEFAULTS, "LOCAL_HOST": "fd7a:115c:a1e0::1"}) == "http://[fd7a:115c:a1e0::1]:11434"
+    assert ai._host_port(llm.url) == ("fd7a:115c:a1e0::1", 11434)
+
+
+def test_robot_keeps_going_when_ai_fails(monkeypatch):
+    # Load examples/voice_active_crawler.py with stand-ins for the parts that
+    # need a Pi (servos, microphone); the AI error handling is what's tested.
+    import sys
+    import types
+
+    class FakeVoiceAssistant:
+        def __init__(self, *a, **k):
+            pass
+
+        def think(self, text, disable_image=False):
+            raise ai.AISetupError("The AI computer at pc:13305 didn't answer within 5 seconds.")
+
+    pkg = types.ModuleType("picrawler")
+    pkg.Picrawler = object
+    pkg.__path__ = []
+    va = types.ModuleType("picrawler.voice_assistant")
+    va.VoiceAssistant = FakeVoiceAssistant
+    monkeypatch.setitem(sys.modules, "picrawler", pkg)
+    monkeypatch.setitem(sys.modules, "picrawler.voice_assistant", va)
+    monkeypatch.setitem(sys.modules, "picrawler.ai", ai)
+    spec = importlib.util.spec_from_file_location("vac", ROOT / "examples" / "voice_active_crawler.py")
+    vac = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vac)
+
+    crawler = vac.VoiceActiveCrawler.__new__(vac.VoiceActiveCrawler)
+    assert crawler.think("hello") == vac.VoiceActiveCrawler.AI_ERROR_REPLY
+
+    # Other errors are bugs, not AI trouble, and still surface.
+    def buggy(self, text, disable_image=False):
+        raise KeyError("bug")
+
+    monkeypatch.setattr(FakeVoiceAssistant, "think", buggy)
+    with pytest.raises(KeyError):
+        crawler.think("hello")
