@@ -364,6 +364,11 @@ def suite_pymath(scale):
         ops.append(py('repr', num(bits_float(rng.getrandbits(64)))))
     for _ in range(250 * scale):
         ops.append(py('repr', num(round(rng.uniform(-1e6, 1e6), rng.randint(0, 17)))))
+    # every power of two: the gap to the next float down is half the gap up,
+    # so the closest shortest-length decimal may not round-trip there
+    for e in range(-1074, 1024):
+        ops.append(py('repr', num(math.ldexp(1.0, e))))
+        ops.append(py('repr', num(-math.ldexp(1.0, e))))
     out += pack('pymath_unary', ops)
 
     # round(x, ndigits)
@@ -433,8 +438,7 @@ def suite_pymath(scale):
     for s in FLOAT_STRS + [repr(rand_float(rng)) for _ in range(100 * scale)]:
         ops.append(py('float_str', s, unsupported=not s.isascii()))
     for s in INT_HEX_STRS:
-        many_digits = sum(c in '0123456789abcdefABCDEF' for c in s) > 15
-        ops.append(py('int_hex', s, unsupported=(not s.isascii()) or many_digits))
+        ops.append(py('int_hex', s, unsupported=hex_unsupported(s)))
     for s in strip_strings():
         ops.append(py('strip', s))
     for s in READLINES_STRS:
@@ -455,6 +459,19 @@ def suite_pymath(scale):
     return out
 
 
+def hex_unsupported(s):
+    """int(s, 16) is out of the Rust contract only for non-ASCII text (a
+    Unicode digit needs the Unicode database, PLAN.md D6) and for a valid
+    number outside the 64-bit range (D2); every ValueError is in it."""
+    if not s.isascii():
+        return True
+    try:
+        v = int(s, 16)
+    except ValueError:
+        return False
+    return not -2 ** 63 <= v < 2 ** 63
+
+
 FLOAT_STRS = [
     '0', '1', '-1', '+1', '1.5', '-1.5', ' 2.5 ', '\t3\n', '\r\n4.25\x0b\x0c', '1e3', '1E3',
     '1e+3', '1e-3', '1.e3', '.5', '-.5', '5.', '.', '', ' ', '-', '+', 'e3', '1e', '1e+',
@@ -470,6 +487,13 @@ FLOAT_STRS = [
     '1' * 400, '0.' + '0' * 400 + '1', '[1.0', '1.0]', ' [1, 2] ', "1'", '"1"', '\\1',
     '\u0663', '\u0661.\u0665', '\u0661\u0662', '\u00a01.5\u2003', '\u30001\u3000',
     '\u200b1', '\ufeff1', '\uff11', '1\u00a0', '\u00a0', '1\u2028',
+    # DEL ends the text; underscores next to '.' or 'e'; correctly rounded
+    # edges and huge exponents
+    '\x7f', '1\x7f', '1_\x7f', '1\x1c', '1e_1', '1._5', '._5', '1_e1',
+    '2.2250738585072011e-308', '2.4703282292062328e-324',
+    '1.00000000000000011102230246251565404236316680908203125',
+    '1.00000000000000011102230246251565404236316680908203126',
+    '1e99999999999999999999', '-0e99999999999999999999', '1e-99999999999999999999',
 ]
 
 INT_HEX_STRS = [
@@ -478,6 +502,11 @@ INT_HEX_STRS = [
     '1 2', '14,', '14\r', '\x0b14\x0c', 'x14', '0x14 ', ' 0x 14', '0x-1', '-0x1', '+0X_A',
     '7fffffffffffffff', '8000000000000000', '-8000000000000000', 'ffffffffffffffffff',
     '\u0663', '\u00a014', '14\u3000', '1\x00', '\x0014',
+    # rejected however long they are; DEL ends the text, even before a
+    # non-ASCII digit; the 64-bit edges
+    'ffffffffffffffffffff_', 'ffffffffffffffffffffg', '-0x8000000000000000',
+    '0x8000000000000000', '-0x8000000000000001', '\x7f', '1\x7f', '1\x7f\u0661',
+    '1\x1c', '0x1_f', '0X_F', '-0x0', '00ff', '0_0', '0x_', '0X', '+_1',
 ]
 
 READLINES_STRS = [

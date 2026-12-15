@@ -135,7 +135,8 @@ full diff. The fixture suites run one at a time because the mutable defaults are
 (D11).
 
 Suites: `pymath`, `kinematics`, `gaits`, `names`, `controller`, `robot`, `hat`, `filedb`,
-`fuzz`: 1,180 scenarios and 24,207 ops at `--scale 1`, all identical. A `--scale 5` run of
+`fuzz`: 1,195 scenarios and 28,435 ops at `--scale 1`, all identical. `pymath` includes `repr`
+of every power of two, ±2^-1074 to ±2^1023. A `--scale 5` run of
 `pymath`, `kinematics`, `gaits` and `fuzz` (about 88k ops, made before the `pymath` random
 counts were halved) was identical too.
 
@@ -155,6 +156,21 @@ test (layer C) checks the same counts and order.
 
 **Bugs the parity run found and fixed**: float `repr` rounded the 17th digit of an exact
 decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it to even.
+
+**Bugs the number-layer review found and fixed**:
+- float `repr` printed a decimal that does not round-trip at 45 powers of two (90 values with
+  the sign), e.g. 2**-24 gave `5.960464477539062e-08` for CPython's `5.960464477539063e-08`:
+  just above a power of two the gap to the next float down is half the gap up, so the closest
+  decimal of that length can belong to the neighbour. `repr` of every power of two is now in
+  the `pymath` suite.
+- `float()` and `int(s, 16)` returned `Unsupported` for text with DEL (U+007F), which CPython
+  rejects with `ValueError` (it ends the text there with `?`).
+- `int(s, 16)` returned `Unsupported` for invalid text with more than 16 hex digits (e.g. a
+  trailing `_`), where CPython raises `ValueError`; the text is now checked before its size.
+  An i2cdetect cell like that is skipped by `scan()`, as in Python.
+- A fuzz of 18,103 `float()` and `int(s, 16)` strings (signs, dots, exponents, underscores,
+  `inf`/`nan` spellings, NUL, DEL, whitespace) then matched CPython on every one, apart from
+  valid hex numbers beyond 64 bits (D2).
 
 ## 6. Quirk register (kept on purpose; fix later behind opt-in flags)
 
@@ -197,7 +213,7 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 | D3 | Action names: the 16 gaits (with Python's space→underscore rule) and custom actions behave identically; other plain identifiers fall back exactly like Python's `AttributeError`. Names Python would resolve to other `MoveList` attributes, evaluate as expressions, reject as syntax, or NFKC-normalise (non-ASCII) return `PyExc::Unsupported`. |
 | D4 | NaN sign/payload is not compared. |
 | D5 | Messages follow CPython 3.13 (3.14 rewords some `math` errors). |
-| D6 | Text conversions need no Unicode database: Unicode whitespace is handled exactly (`strip`, `float()`, `int(s, 16)`), but any other non-ASCII character in a number (Python accepts Unicode digits) and `repr()` of non-ASCII text in an error message return `Unsupported`. |
+| D6 | Text conversions need no Unicode database: Unicode whitespace is handled exactly (`strip`, `float()`, `int(s, 16)`), DEL ends the text as in CPython, but any other non-ASCII character in a number (Python accepts Unicode digits) and `repr()` of non-ASCII text in an error message return `Unsupported`. |
 | D7 | Aliasing: the handle API (`LegCell`, `SharedList`) reproduces Python list identity; the value API copies (= a Python caller that never mutates returned lists). |
 | D8 | Outer lists (frames, step lists, custom action lists) are copied on input; Python keeps the caller's list object in `add_action`. |
 | D9 | Unobservable internals are not modelled: PWM `_freq`, the module-global `timer` table, loggers, `last_move_time`. The `ZeroDivisionError` a zero prescaler/period would raise is kept. |

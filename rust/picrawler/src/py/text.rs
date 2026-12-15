@@ -82,14 +82,19 @@ pub fn repr_str(s: &str) -> PyResult<String> {
 }
 
 /// `_PyUnicode_TransformDecimalAndSpaceToASCII`, limited to what needs no
-/// Unicode database: non-ASCII whitespace becomes ' '. A non-ASCII
-/// non-space character could be a Unicode decimal digit, so it is refused.
+/// Unicode database: non-ASCII whitespace becomes ' '. DEL (U+007F) is
+/// neither a space nor a digit, so CPython ends the text there with `?`,
+/// which no number parser accepts. Any other non-space character from
+/// U+0080 up could be a Unicode decimal digit, so it is refused.
 fn transform_to_ascii(s: &str) -> PyResult<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len());
     for c in s.chars() {
         let u = c as u32;
         if u < 127 {
             out.push(u as u8);
+        } else if u == 127 {
+            out.push(b'?');
+            break;
         } else if is_space(c) {
             out.push(b' ');
         } else {
@@ -271,7 +276,10 @@ pub fn int_from_str_base16(s: &str) -> PyResult<Option<i64>> {
     if i < b.len() && b[i] == b'_' {
         return Ok(None);
     }
+    // The text is checked to the end before the value's size matters: a
+    // string CPython rejects is a ValueError, however many digits it has.
     let mut value: i128 = 0;
+    let mut too_big = false;
     let mut digits = 0usize;
     let mut prev = 0u8;
     while i < b.len() && (b[i].is_ascii_hexdigit() || b[i] == b'_') {
@@ -281,12 +289,10 @@ pub fn int_from_str_base16(s: &str) -> PyResult<Option<i64>> {
             }
         } else {
             digits += 1;
-            let d = (b[i] as char).to_digit(16).unwrap_or(0) as i128;
-            value = value * 16 + d;
-            if value > i64::MAX as i128 + 1 {
-                return Err(PyErr::unsupported(
-                    "integer beyond the 64-bit range (PLAN.md D2)",
-                ));
+            if !too_big {
+                let d = (b[i] as char).to_digit(16).unwrap_or(0) as i128;
+                value = value * 16 + d;
+                too_big = value > i64::MAX as i128 + 1;
             }
         }
         prev = b[i];
@@ -300,6 +306,11 @@ pub fn int_from_str_base16(s: &str) -> PyResult<Option<i64>> {
     }
     if i != b.len() {
         return Ok(None);
+    }
+    if too_big {
+        return Err(PyErr::unsupported(
+            "integer beyond the 64-bit range (PLAN.md D2)",
+        ));
     }
     let v = if neg { -value } else { value };
     i64::try_from(v)
@@ -368,6 +379,14 @@ mod tests {
             "could not convert string to float: 'abc'"
         );
         assert_eq!(float_from_str("\u{3000}2\u{a0}").unwrap(), 2.0);
+        assert_eq!(
+            float_from_str("1_\x7f").unwrap_err().msg,
+            "could not convert string to float: '1_\\x7f'"
+        );
+        assert_eq!(
+            float_from_str("\x7f").unwrap_err().msg,
+            "could not convert string to float: '\\x7f'"
+        );
     }
 
     #[test]
@@ -380,6 +399,18 @@ mod tests {
         assert_eq!(int_from_str_base16("1__4").unwrap(), None);
         assert_eq!(int_from_str_base16("0x").unwrap(), None);
         assert_eq!(int_from_str_base16(" 1f\t").unwrap(), Some(0x1f));
+        // ValueError in CPython, however long: checked before the size
+        assert_eq!(int_from_str_base16("ffffffffffffffffffff_").unwrap(), None);
+        assert_eq!(int_from_str_base16("ffffffffffffffffffffg").unwrap(), None);
+        assert!(int_from_str_base16("ffffffffffffffffffff").is_err());
+        assert_eq!(
+            int_from_str_base16("-0x8000000000000000").unwrap(),
+            Some(i64::MIN)
+        );
+        assert!(int_from_str_base16("0x8000000000000000").is_err());
+        // DEL ends the text (CPython writes '?'), even before a non-ASCII char
+        assert_eq!(int_from_str_base16("1\x7f").unwrap(), None);
+        assert_eq!(int_from_str_base16("1\x7f\u{661}").unwrap(), None);
     }
 
     #[test]

@@ -11,17 +11,25 @@ pub fn float_repr(x: f64) -> String {
     if x.is_infinite() {
         return if x > 0.0 { "inf" } else { "-inf" }.to_string();
     }
-    // _Py_dg_dtoa mode 0: the fewest digits that round-trip, the last one
-    // correctly rounded (ties to even). Rust's `{:e}` gives the fewest
-    // digits but may round a tie the other way, so it only supplies the
-    // digit count; `{:.*e}` is exact and rounds ties to even, and the
-    // closest string of that length round-trips whenever any does.
+    // _Py_dg_dtoa mode 0: the fewest digits that round-trip and, among
+    // those, the closest to x (ties to even). Rust's `{:e}` gives such
+    // digits but may break an exact tie the other way, so the digits of the
+    // correctly rounded `{:.*e}` of the same length are used instead -
+    // when they round-trip. Just above a power of two they may not: the
+    // gap to the next float down is half the gap up, so the closest decimal
+    // can fall outside it (2**-24 is 5.960464477539063e-08, not ...062e-08).
+    // The shortest form is then the closest one that does round-trip.
     let shortest = format!("{:e}", x);
     let n = shortest
         .split_once('e')
         .map(|(m, _)| m.chars().filter(|c| c.is_ascii_digit()).count())
         .expect("LowerExp output has an exponent");
-    let s = format!("{:.*e}", n - 1, x);
+    let exact = format!("{:.*e}", n - 1, x);
+    let s = if exact.parse::<f64>() == Ok(x) {
+        exact
+    } else {
+        shortest
+    };
     let (mant, exp) = s.split_once('e').expect("LowerExp output has an exponent");
     let exp: i32 = exp.parse().expect("LowerExp exponent is an integer");
     let (neg, mant) = match mant.strip_prefix('-') {
@@ -105,6 +113,11 @@ mod tests {
             (-2.5, "-2.5"),
             (f64::NAN, "nan"),
             (f64::NEG_INFINITY, "-inf"),
+            // powers of two: the closest 16-digit decimal does not round-trip
+            (2f64.powi(-24), "5.960464477539063e-08"),
+            (-(2f64.powi(-44)), "-5.684341886080802e-14"),
+            (2f64.powi(89), "6.189700196426902e+26"),
+            (2f64.powi(-791), "7.678447687145631e-239"),
         ];
         for &(x, want) in cases {
             assert_eq!(float_repr(x), want, "repr({:e})", x);
