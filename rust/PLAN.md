@@ -87,7 +87,10 @@ caller holds, snapshot). Both oracles run it from a fresh process state and must
 
 1. **Values**: Python `int` vs `float` is preserved (`20` ≠ `20.0`). Floats are compared by
    bit pattern, so `-0.0` ≠ `0.0` and infinities must match. NaN equals NaN regardless of
-   sign/payload (Python never exposes them through `repr`/`str`).
+   sign/payload (Python never exposes them through `repr`/`str`). Results are compared as
+   canonical JSON text (sorted keys), never with Python `==`, which would let `true` match `1`.
+   Both oracles must answer every scenario, in order, with one result per op; a missing or
+   extra result is an error, not a skipped comparison.
 2. **Exceptions**: same exception type and the exact CPython 3.13 message.
 3. **stdout**: every `print`ed line, in order.
 4. **Hardware trace**: ordered events: every SMBus call (method, address, register, value,
@@ -142,6 +145,13 @@ fileDB reading the last line, the calibration clamp box, the `chmod` command tex
 reset sleep, the "No such action" text, `str.strip` missing U+0085, `min` tie order, `round`
 ties, the `math domain error` text, `repr` tie rounding). Layer B caught all 14 (the clamp box
 only after `controller_cali_box` was added); layer C was checked with one of them (max dps), which 5 fixture suites caught.
+
+**Harness self-tests** (`rust/parity/py/test_harness.py`, part of layer B): the comparison
+must report bool-vs-int and int-vs-float differences, missing, extra or reordered results
+(an earlier `zip()` silently compared only what both sides returned, so a Rust run with no
+results at all passed), and `Unsupported` outside flagged ops; `--keep` must refuse to empty a
+directory it did not make. Each check was confirmed by breaking it on purpose. The fixture
+test (layer C) checks the same counts and order.
 
 **Bugs the parity run found and fixed**: float `repr` rounded the 17th digit of an exact
 decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it to even.

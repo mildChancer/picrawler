@@ -963,6 +963,15 @@ pub fn compare(scenario: &Value, py: &Value, rs: &Value) -> Result<(), String> {
     let ops = arr(&scenario["ops"], "ops");
     let pr = arr(&py["results"], "python results");
     let rr = arr(&rs["results"], "rust results");
+    if pr.len() != ops.len() || rr.len() != ops.len() {
+        return Err(format!(
+            "scenario {}: {} ops, but {} Python and {} Rust results",
+            scenario["name"],
+            ops.len(),
+            pr.len(),
+            rr.len()
+        ));
+    }
     for (k, op) in ops.iter().enumerate() {
         let (p, r) = (&pr[k], &rr[k]);
         if p == r {

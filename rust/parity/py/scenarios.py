@@ -226,7 +226,8 @@ def suite(fn):
 def build(name, scale=1):
     scenarios = SUITES[name](scale)
     names = [sc['name'] for sc in scenarios]
-    assert len(names) == len(set(names)), 'duplicate scenario names in %s' % name
+    if len(names) != len(set(names)):
+        raise ValueError('duplicate scenario names in %s' % name)
     return scenarios
 
 

@@ -58,11 +58,34 @@ fn check_suite(name: &str) {
     let tmp = format!("{}/fixture-{}", env!("CARGO_TARGET_TMPDIR"), name);
     let results = run_scenarios(scenarios, &tmp);
     let _ = fs::remove_dir_all(&tmp);
+    // zip() below would silently skip anything missing on either side.
+    assert!(!scenarios.is_empty(), "{}: fixture has no scenarios", name);
+    assert_eq!(
+        results.len(),
+        scenarios.len(),
+        "{}: Rust results per scenario",
+        name
+    );
     let mut failures = Vec::new();
     for ((sc, exp), got) in scenarios.iter().zip(expected).zip(&results) {
+        assert_eq!(got["name"], sc["name"], "{}: scenario order", name);
         let ops = sc["ops"].as_array().expect("ops");
         let exp = exp.as_array().expect("expected ops");
         let got = got["results"].as_array().expect("results");
+        assert_eq!(
+            exp.len(),
+            ops.len(),
+            "{} {}: recorded results per op",
+            name,
+            sc["name"]
+        );
+        assert_eq!(
+            got.len(),
+            ops.len(),
+            "{} {}: Rust results per op",
+            name,
+            sc["name"]
+        );
         for (k, op) in ops.iter().enumerate() {
             if same(&exp[k], &got[k]) {
                 continue;

@@ -34,6 +34,8 @@ FIXTURES = os.path.join(RUST, 'parity', 'fixtures')
 ORACLE = os.path.join(RUST, 'target', 'release', 'rust_oracle')
 # Results up to this size are kept verbatim in fixtures, larger ones as hashes.
 FIXTURE_INLINE = 512
+# Marks a --keep directory as made by this script (so it may be emptied).
+KEEP_MARKER = '.parity-keep'
 
 
 def canon(obj):
@@ -81,11 +83,30 @@ def run_oracles(name, scs, work):
     return py, rs
 
 
+def check_shapes(name, scs, py, rs):
+    """Both oracles must answer every scenario, in order, with one result per
+    op; otherwise zip() and the comparison would skip what is missing."""
+    if not (len(scs) == len(py) == len(rs)):
+        raise RuntimeError('%s: %d scenarios, but %d Python and %d Rust results'
+                           % (name, len(scs), len(py), len(rs)))
+    for sc, p, r in zip(scs, py, rs):
+        if not (p.get('name') == sc['name'] == r.get('name')):
+            raise RuntimeError('%s: scenario %s answered as %r (Python) / %r (Rust)'
+                               % (name, sc['name'], p.get('name'), r.get('name')))
+        n = len(sc['ops'])
+        if not (len(p['results']) == n == len(r['results'])):
+            raise RuntimeError('%s: scenario %s has %d ops, but %d Python and %d Rust results'
+                               % (name, sc['name'], n, len(p['results']), len(r['results'])))
+
+
 def compare(sc, py, rs):
-    """The PLAN.md section 4 rule. Returns None or a description."""
+    """The PLAN.md section 4 rule. Returns None or a description.
+
+    Results are compared as canonical JSON text, not with ==, which would
+    let True match 1 and 1 match 1.0."""
     for k, op in enumerate(sc['ops']):
         p, r = py['results'][k], rs['results'][k]
-        if p == r:
+        if canon(p) == canon(r):
             continue
         err = r['r'].get('err')
         if err and err[0] == 'Unsupported' and op.get('unsupported'):
@@ -132,19 +153,41 @@ def write_fixture(name, scs, py, scale):
 def run_suite(name, scale, work, write):
     scs = scenarios.build(name, scale)
     py, rs = run_oracles(name, scs, work)
+    check_shapes(name, scs, py, rs)
     failures = []
     stopped = 0
     for sc, p, r in zip(scs, py, rs):
-        assert p['name'] == sc['name'] == r['name']
         msg = compare(sc, p, r)
         if msg:
             failures.append(msg)
-        elif p != r:
+        elif canon(p) != canon(r):
             stopped += 1
     if write and not failures:
         write_fixture(name, scs, py, scale)
     ops = sum(len(sc['ops']) for sc in scs)
     return name, len(scs), ops, stopped, failures
+
+
+def prepare_keep_dir(path):
+    """Make `path` an empty directory for --keep. Only a directory this
+    script made (it holds KEEP_MARKER) or an empty one is emptied; anything
+    else is refused rather than deleted."""
+    if os.path.lexists(path):
+        if not os.path.isdir(path) or os.path.islink(path):
+            sys.exit('--keep %s: not a directory' % path)
+        entries = os.listdir(path)
+        if entries and KEEP_MARKER not in entries:
+            sys.exit('--keep %s: directory is not empty and was not made by run.py; '
+                     'choose a new one' % path)
+        for e in entries:
+            full = os.path.join(path, e)
+            if os.path.isdir(full) and not os.path.islink(full):
+                shutil.rmtree(full)
+            else:
+                os.remove(full)
+    else:
+        os.makedirs(path)
+    open(os.path.join(path, KEEP_MARKER), 'w').close()
 
 
 def main():
@@ -153,7 +196,8 @@ def main():
     ap.add_argument('--scale', type=int, default=1)
     ap.add_argument('--write-fixtures', action='store_true')
     ap.add_argument('--no-build', action='store_true')
-    ap.add_argument('--keep', help='keep the oracle files in this directory')
+    ap.add_argument('--keep', help='keep the oracle files in this directory '
+                    '(a new or empty one, or one made by an earlier --keep)')
     ap.add_argument('--show', type=int, default=5, help='failures shown per suite')
     a = ap.parse_args()
     suites = a.suites or scenarios.ALL_SUITES
@@ -164,10 +208,11 @@ def main():
         ap.error('fixtures are recorded at --scale 1')
     if not a.no_build:
         build_rust()
-    work = a.keep or tempfile.mkdtemp(prefix='parity-')
     if a.keep:
-        shutil.rmtree(work, ignore_errors=True)
-        os.makedirs(work)
+        prepare_keep_dir(a.keep)
+        work = a.keep
+    else:
+        work = tempfile.mkdtemp(prefix='parity-')
     bad = 0
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, os.cpu_count() // 2)) as ex:
