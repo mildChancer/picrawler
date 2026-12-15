@@ -1,0 +1,507 @@
+"""Tests for picrawler/ai.py against fake Ollama, OpenAI-style and Claude servers.
+
+Run from the repository root:
+
+    python3 -m pytest tests -q
+
+Needs: sunfounder_voice_assistant (installed with robot_hat) and anthropic.
+No real model, API key or robot hardware is used.
+"""
+
+import importlib.util
+import json
+import os
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("sunfounder_voice_assistant")
+pytest.importorskip("anthropic")
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Load picrawler/ai.py on its own: importing the picrawler package also loads
+# the servo driver, which needs a Raspberry Pi.
+_spec = importlib.util.spec_from_file_location("picrawler_ai", ROOT / "picrawler" / "ai.py")
+ai = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ai)
+
+
+# ── fake servers ─────────────────────────────────────────────────────────
+
+
+class FakeServer:
+    """An HTTP server whose answers each test sets, recording every request."""
+
+    def __init__(self):
+        self.requests = []
+        self.routes = {}  # (method, path) -> (status, content_type, body)
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _answer(self, method):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw) if raw else None
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                fake.requests.append(
+                    {"method": method, "path": self.path, "headers": headers, "body": body}
+                )
+                route = fake.routes.get((method, self.path.split("?")[0]))
+                if route is None:
+                    status, ctype, payload = 404, "application/json", json.dumps({"error": "no route"})
+                else:
+                    status, ctype, payload = route
+                data = payload.encode() if isinstance(payload, str) else payload
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self._answer("GET")
+
+            def do_POST(self):
+                self._answer("POST")
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def posts(self):
+        return [r for r in self.requests if r["method"] == "POST"]
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def server():
+    s = FakeServer()
+    yield s
+    s.close()
+
+
+@pytest.fixture(autouse=True)
+def no_proxy(monkeypatch, tmp_path):
+    # Talk to the fake servers directly, never through a proxy, and keep any
+    # real Claude credentials out of the tests.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def ollama_stream(*pieces):
+    lines = [json.dumps({"message": {"role": "assistant", "content": p}, "done": False}) for p in pieces]
+    lines.append(json.dumps({"message": {"role": "assistant", "content": ""}, "done": True}))
+    return "\n".join(lines) + "\n"
+
+
+def openai_stream(*pieces):
+    out = []
+    for p in pieces:
+        chunk = {"choices": [{"index": 0, "delta": {"content": p}}]}
+        out.append(f"data: {json.dumps(chunk)}\n\n")
+    out.append("data: [DONE]\n\n")
+    return "".join(out)
+
+
+def claude_stream(*pieces, stop_reason="end_turn", thinking=True):
+    events = [
+        ("message_start", {"type": "message_start", "message": {
+            "id": "msg_test", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "content": [], "stop_reason": None, "stop_sequence": None,
+            "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+    ]
+    index = 0
+    if thinking:
+        events += [
+            ("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "signature_delta", "signature": "sig"}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ]
+        index = 1
+    if pieces:
+        events.append(("content_block_start", {"type": "content_block_start", "index": index,
+                                               "content_block": {"type": "text", "text": ""}}))
+        for p in pieces:
+            events.append(("content_block_delta", {"type": "content_block_delta", "index": index,
+                                                   "delta": {"type": "text_delta", "text": p}}))
+        events.append(("content_block_stop", {"type": "content_block_stop", "index": index}))
+    events += [
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                           "usage": {"output_tokens": 5}}),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+
+
+def claude_message(text, stop_reason="end_turn"):
+    content = [{"type": "thinking", "thinking": "", "signature": "sig"}]
+    if text:
+        content.append({"type": "text", "text": text})
+    return json.dumps({
+        "id": "msg_test", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+        "content": content, "stop_reason": stop_reason, "stop_sequence": None,
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    })
+
+
+def collect(gen):
+    return "".join(p for p in gen if p)
+
+
+# ── settings ─────────────────────────────────────────────────────────────
+
+
+def test_defaults_without_file(tmp_path):
+    s = ai.load_settings(str(tmp_path / "missing.py"), environ={})
+    assert s == ai.DEFAULTS
+    assert s["AI_PROVIDER"] == "ollama"
+    assert s["LOCAL_HOST"] == "localhost"
+    assert s["CLAUDE_MODEL"] == "claude-haiku-5-5"
+
+
+def test_template_matches_defaults():
+    # The template documents every setting with its default value.
+    values = ai.load_settings(str(ROOT / "examples" / "ai_settings_template.py"), environ={})
+    assert values == ai.DEFAULTS
+
+
+def test_file_and_env_override(tmp_path):
+    p = tmp_path / "ai_settings.py"
+    p.write_text('AI_PROVIDER = "ollama"\nLOCAL_HOST = "192.168.1.50"\n_private = 1\nhelper = 2\n')
+    s = ai.load_settings(str(p), environ={})
+    assert s["LOCAL_HOST"] == "192.168.1.50"
+    s = ai.load_settings(str(p), environ={"PICRAWLER_AI": "claude"})
+    assert s["AI_PROVIDER"] == "claude"
+    assert s["LOCAL_HOST"] == "192.168.1.50"
+
+
+@pytest.mark.parametrize("text, match", [
+    ('LOCAL_MODLE = "x"\n', "Unknown setting.*LOCAL_MODLE"),
+    ('AI_PROVIDER = "gpt"\n', "AI_PROVIDER is 'gpt'"),
+    ('AI_PROVIDER = "openai_compatible"\n', "needs LOCAL_BASE_URL"),
+    ('CLAUDE_EFFORT = "extreme"\n', "CLAUDE_EFFORT"),
+    ('MAX_MESSAGES = 0\n', "MAX_MESSAGES"),
+    ('CLAUDE_MAX_TOKENS = "lots"\n', "CLAUDE_MAX_TOKENS"),
+])
+def test_bad_settings(tmp_path, text, match):
+    p = tmp_path / "ai_settings.py"
+    p.write_text(text)
+    with pytest.raises(ValueError, match=match):
+        ai.load_settings(str(p), environ={})
+
+
+def test_bad_env_provider(tmp_path):
+    with pytest.raises(ValueError, match="AI_PROVIDER is 'cloud'"):
+        ai.load_settings(None, environ={"PICRAWLER_AI": "cloud"})
+
+
+# ── history trimming ─────────────────────────────────────────────────────
+
+
+def test_trim_keeps_instructions_and_starts_with_user():
+    msgs = [{"role": "system", "content": "rules"}]
+    for i in range(6):
+        msgs += [{"role": "user", "content": f"u{i}"}, {"role": "assistant", "content": f"a{i}"}]
+    kept = ai._trim(msgs, 5)
+    assert kept[0] == {"role": "system", "content": "rules"}
+    assert [m["content"] for m in kept[1:]] == ["u4", "a4", "u5", "a5"]
+
+
+def test_trim_keeps_greeting_until_cut():
+    msgs = [{"role": "system", "content": "rules"}, {"role": "assistant", "content": "hi"}]
+    assert ai._trim(msgs, 5) == msgs
+
+
+# ── Ollama ───────────────────────────────────────────────────────────────
+
+
+def make_ollama(server, **settings):
+    llm = ai.make_llm({"AI_PROVIDER": "ollama", "LOCAL_MODEL": "llama3.2:3b", **settings})
+    # The fake server listens on a random port instead of 11434.
+    llm.url = f"{server.url}/api/chat"
+    llm.server = server.url
+    return llm
+
+
+def test_ollama_streams_and_sends_think(server):
+    server.routes[("POST", "/api/chat")] = (200, "application/x-ndjson", ollama_stream("Hello", " there"))
+    llm = make_ollama(server)
+    llm.set_instructions("Be a spider.")
+    assert collect(llm.prompt("hi", stream=True, think=False, image_path=None)) == "Hello there"
+    body = server.posts()[0]["body"]
+    assert body["model"] == "llama3.2:3b"
+    assert body["stream"] is True
+    assert body["think"] is False
+    assert body["messages"] == [
+        {"role": "system", "content": "Be a spider."},
+        {"role": "user", "content": "hi"},
+    ]
+    assert llm.messages[-1] == {"role": "assistant", "content": "Hello there"}
+
+
+def test_ollama_keeps_instructions_over_many_turns(server):
+    server.routes[("POST", "/api/chat")] = (200, "application/x-ndjson", ollama_stream("ok"))
+    llm = make_ollama(server, MAX_MESSAGES=4)
+    llm.set_instructions("Be a spider.")
+    for i in range(10):
+        collect(llm.prompt(f"turn {i}", stream=True))
+    sent = server.posts()[-1]["body"]["messages"]
+    assert sent[0] == {"role": "system", "content": "Be a spider."}
+    assert [m["content"] for m in sent[1:]] == ["turn 8", "ok", "turn 9"]
+    assert len(llm.messages) == 1 + 4
+
+
+def test_ollama_image_format(server, tmp_path):
+    server.routes[("POST", "/api/chat")] = (200, "application/x-ndjson", ollama_stream("a cat"))
+    img = tmp_path / "img.jpeg"
+    img.write_bytes(b"\xff\xd8fake")
+    llm = make_ollama(server)
+    collect(llm.prompt("what is this", stream=True, image_path=str(img)))
+    msg = server.posts()[0]["body"]["messages"][-1]
+    assert msg["content"] == "what is this"
+    assert msg["images"] == ["/9hmYWtl"]
+
+
+def test_ollama_check_ok_and_missing_model(server):
+    server.routes[("GET", "/api/tags")] = (200, "application/json", json.dumps(
+        {"models": [{"name": "llama3.2:3b", "model": "llama3.2:3b"}, {"name": "qwen2.5:latest"}]}))
+    make_ollama(server).check()
+    make_ollama(server, LOCAL_MODEL="qwen2.5").check()
+    with pytest.raises(ai.AISetupError, match=r"ollama pull mistral"):
+        make_ollama(server, LOCAL_MODEL="mistral").check()
+
+
+def test_ollama_server_down_is_clear_and_does_not_fall_back(server):
+    llm = make_ollama(server)
+    port = free_port()
+    llm.url = f"http://127.0.0.1:{port}/api/chat"
+    llm.server = f"http://127.0.0.1:{port}"
+    llm.set_instructions("Be a spider.")
+    with pytest.raises(ai.AISetupError, match="Can't reach the local AI server.*no automatic fallback"):
+        llm.prompt("hi", stream=True)
+    # The failed message isn't left in the history.
+    assert llm.messages == [{"role": "system", "content": "Be a spider."}]
+    with pytest.raises(ai.AISetupError, match="Can't reach"):
+        llm.check()
+
+
+def test_ollama_model_error_is_raised(server):
+    server.routes[("POST", "/api/chat")] = (404, "application/json", json.dumps({"error": "model 'x' not found"}))
+    llm = make_ollama(server)
+    with pytest.raises(Exception, match="model 'x' not found"):
+        collect(llm.prompt("hi", stream=True))
+
+
+def test_ollama_default_address():
+    llm = ai.make_llm({"AI_PROVIDER": "ollama", "LOCAL_HOST": "192.168.1.50"})
+    assert llm.url == "http://192.168.1.50:11434/api/chat"
+    assert llm.server == "http://192.168.1.50:11434"
+
+
+# ── OpenAI-compatible ────────────────────────────────────────────────────
+
+
+def make_openai(server, **settings):
+    return ai.make_llm({
+        "AI_PROVIDER": "openai_compatible",
+        "LOCAL_BASE_URL": f"{server.url}/v1/",
+        "LOCAL_MODEL": "qwen2.5-7b-instruct",
+        **settings,
+    })
+
+
+def test_openai_compatible_streams_without_think(server):
+    server.routes[("POST", "/v1/chat/completions")] = (200, "text/event-stream", openai_stream("Hi", "!"))
+    llm = make_openai(server)
+    llm.set_instructions("Be a spider.")
+    assert collect(llm.prompt("hello", stream=True, think=False)) == "Hi!"
+    req = server.posts()[0]
+    assert req["path"] == "/v1/chat/completions"
+    assert req["headers"]["authorization"] == "Bearer local"
+    assert "think" not in req["body"]
+    assert req["body"]["messages"][0] == {"role": "system", "content": "Be a spider."}
+
+
+def test_openai_compatible_api_key(server):
+    server.routes[("POST", "/v1/chat/completions")] = (200, "text/event-stream", openai_stream("ok"))
+    llm = make_openai(server, LOCAL_API_KEY="secret-local")
+    collect(llm.prompt("hello", stream=True))
+    assert server.posts()[0]["headers"]["authorization"] == "Bearer secret-local"
+
+
+def test_openai_compatible_check(server, capsys):
+    server.routes[("GET", "/v1/models")] = (200, "application/json", json.dumps(
+        {"data": [{"id": "qwen2.5-7b-instruct"}]}))
+    make_openai(server).check()
+    assert capsys.readouterr().err == ""
+    make_openai(server, LOCAL_MODEL="other").check()
+    assert "doesn't list a model named 'other'" in capsys.readouterr().err
+
+
+def test_openai_compatible_check_http_error(server):
+    server.routes[("GET", "/v1/models")] = (500, "text/plain", "boom")
+    with pytest.raises(ai.AISetupError, match="HTTP 500"):
+        make_openai(server).check()
+
+
+# ── Claude ───────────────────────────────────────────────────────────────
+
+
+def make_claude(server, api_key="test-key", **kwargs):
+    llm = ai.Claude(api_key=api_key, base_url=server.url, **kwargs)
+    llm.client = llm.client.with_options(max_retries=0)
+    return llm
+
+
+def test_make_llm_claude_settings():
+    llm = ai.make_llm({"AI_PROVIDER": "claude", "CLAUDE_API_KEY": "k", "CLAUDE_EFFORT": "medium",
+                       "CLAUDE_MAX_TOKENS": 2000, "MAX_MESSAGES": 6})
+    assert isinstance(llm, ai.Claude)
+    assert (llm.model, llm.effort, llm.max_tokens, llm.max_messages) == ("claude-haiku-5-5", "medium", 2000, 6)
+
+
+def test_claude_stream_request_shape(server):
+    server.routes[("POST", "/v1/messages")] = (200, "text/event-stream", claude_stream("Hello", " human"))
+    llm = make_claude(server)
+    llm.set_instructions("Be a spider.")
+    llm.set_welcome("Hi, I'm Buddy.")
+    out = collect(llm.prompt("hi", stream=True, think=False, image_path=None))
+    assert out == "Hello human"
+    req = server.posts()[0]
+    assert req["path"] == "/v1/messages"
+    auth = req["headers"]
+    assert auth.get("x-api-key") == "test-key" or auth.get("authorization") == "Bearer test-key"
+    body = req["body"]
+    assert body["model"] == "claude-haiku-5-5"
+    assert body["system"] == "Be a spider."
+    assert body["output_config"] == {"effort": "low"}
+    assert body["max_tokens"] == 16000
+    assert body["stream"] is True
+    assert body["messages"] == [{"role": "user", "content": "hi"}]
+    for absent in ("thinking", "temperature", "top_p", "top_k", "think"):
+        assert absent not in body
+    assert llm.messages == [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello human"}]
+
+
+def test_claude_history_trim_and_instructions(server):
+    server.routes[("POST", "/v1/messages")] = (200, "text/event-stream", claude_stream("ok"))
+    llm = make_claude(server, max_messages=4)
+    llm.set_instructions("Be a spider.")
+    for i in range(10):
+        collect(llm.prompt(f"turn {i}", stream=True))
+    body = server.posts()[-1]["body"]
+    assert body["system"] == "Be a spider."
+    assert [m["content"] for m in body["messages"]] == ["turn 8", "ok", "turn 9"]
+    assert body["messages"][0]["role"] == "user"
+
+
+def test_claude_non_stream(server):
+    server.routes[("POST", "/v1/messages")] = (200, "application/json", claude_message("Plain reply"))
+    llm = make_claude(server)
+    assert llm.prompt("hi") == "Plain reply"
+    assert "stream" not in server.posts()[0]["body"] or server.posts()[0]["body"]["stream"] is False
+    assert llm.messages[-1] == {"role": "assistant", "content": "Plain reply"}
+
+
+def test_claude_image(server, tmp_path):
+    server.routes[("POST", "/v1/messages")] = (200, "text/event-stream", claude_stream("a cat"))
+    img = tmp_path / "img_input.jpeg"
+    img.write_bytes(b"\xff\xd8fake")
+    llm = make_claude(server)
+    collect(llm.prompt("what is this", stream=True, image_path=str(img)))
+    content = server.posts()[0]["body"]["messages"][0]["content"]
+    assert content == [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9hmYWtl"}},
+        {"type": "text", "text": "what is this"},
+    ]
+    with pytest.raises(ValueError, match="jpeg, png, gif or webp"):
+        llm.prompt("x", image_path=str(tmp_path / "img.bmp"))
+
+
+def test_claude_refusal_is_forgotten(server, capsys):
+    server.routes[("POST", "/v1/messages")] = (200, "text/event-stream", claude_stream(stop_reason="refusal"))
+    llm = make_claude(server)
+    assert collect(llm.prompt("bad request", stream=True)) == ""
+    assert llm.messages == []
+    assert "declined" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status, match", [
+    (401, "rejected the API key"),
+    (404, "doesn't know the model"),
+    (429, "rate limit"),
+    (500, "Claude API error 500"),
+])
+def test_claude_errors_explained_and_rolled_back(server, status, match):
+    err = {"type": "error", "error": {"type": "x", "message": "nope"}}
+    server.routes[("POST", "/v1/messages")] = (status, "application/json", json.dumps(err))
+    llm = make_claude(server)
+    with pytest.raises(ai.AISetupError, match=match):
+        collect(llm.prompt("hi", stream=True))
+    assert llm.messages == []
+
+
+def test_claude_broken_sign_in(server, monkeypatch, tmp_path):
+    # A profile that points at a missing config, as a broken `ant auth login` would.
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "anthropic"))
+    monkeypatch.setenv("ANTHROPIC_PROFILE", "default")
+    with pytest.raises(ai.AISetupError, match="Claude sign-in problem"):
+        make_claude(server, api_key=None)
+    with pytest.raises(ai.AISetupError, match="Claude sign-in problem"):
+        ai.make_llm({"AI_PROVIDER": "claude"})
+    assert server.requests == []
+
+
+def test_claude_unreachable(server):
+    llm = ai.Claude(api_key="k", base_url=f"http://127.0.0.1:{free_port()}")
+    llm.client = llm.client.with_options(max_retries=0)
+    with pytest.raises(ai.AISetupError, match="Can't reach the Claude API"):
+        llm.prompt("hi")
+
+
+def test_claude_check(server):
+    server.routes[("GET", "/v1/models/claude-haiku-5-5")] = (200, "application/json", json.dumps({
+        "id": "claude-haiku-5-5", "type": "model", "display_name": "Claude Haiku 5.5",
+        "created_at": "2026-01-01T00:00:00Z"}))
+    make_claude(server).check()
+    assert server.requests[-1]["method"] == "GET"
+    with pytest.raises(ai.AISetupError, match="doesn't know the model 'claude-nope'"):
+        make_claude(server, model="claude-nope").check()
+
+
+def test_claude_without_key(server):
+    llm = make_claude(server, api_key=None)
+    with pytest.raises(ai.AISetupError, match="No Claude API key found"):
+        llm.check()
+    with pytest.raises(ai.AISetupError, match="No Claude API key found"):
+        collect(llm.prompt("hi", stream=True))
+    assert llm.messages == []
+    assert server.requests == []

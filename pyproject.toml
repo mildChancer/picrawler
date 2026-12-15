@@ -20,6 +20,10 @@ dynamic = ["version"]
 
 dependencies = ["readchar"]
 
+[project.optional-dependencies]
+# Only needed to use Claude as the AI (AI_PROVIDER = "claude").
+claude = ["anthropic"]
+
 [project.scripts]
 picrawler = "picrawler:__main__"
 

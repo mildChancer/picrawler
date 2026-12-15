@@ -20,7 +20,7 @@ For development iteration:
 sudo pip3 uninstall picrawler --break -y && sudo pip3 install . --break --no-deps --no-build-isolation
 ```
 
-No test suite, linter, or type-checker exists in this repo. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
+Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
 
 ## Architecture
 
@@ -29,6 +29,7 @@ picrawler/
   __init__.py          # Exports Picrawler class + __version__
   picrawler.py         # Core library (~650 lines)
   llm.py               # Re-exports LLM classes from robot_hat.llm
+  ai.py                # Provider-agnostic AI: local (Ollama / OpenAI-compatible) or Claude
   voice_assistant.py   # Re-exports VoiceAssistant from robot_hat.voice_assistant
   stt.py               # Re-exports STT from robot_hat.stt
   tts.py               # Re-exports TTS from robot_hat.tts
@@ -75,6 +76,16 @@ Each conversation round: `before_listen` → wait for wake word → `on_wake` �
 
 Re-exported from `robot_hat.llm`: `OpenAI`, `Ollama`, `Doubao`, `DeepSeek`, `Gemini`, `Grok`, `Qwen`. Each takes provider-specific kwargs (api_key, model, ip for Ollama, etc.).
 
+### Choosing local AI or Claude (`picrawler/ai.py`)
+
+`load_settings(path)` reads `examples/ai_settings.py` (git-ignored; copy `examples/ai_settings_template.py`), `make_llm(settings)` builds the provider, and `llm.check()` fails early with a plain-language `AISetupError`. `PICRAWLER_AI=ollama|openai_compatible|claude` overrides the provider for one run.
+
+- `ollama` (default, `localhost`, `llama3.2:3b`) and `openai_compatible` (LM Studio, llama.cpp, vLLM via `LOCAL_BASE_URL`) wrap SunFounder's LLM classes. The wrappers keep the system instructions when history is trimmed (the base class drops them after `max_messages`; its Ollama class never trims) and drop the `think` field for OpenAI-style servers.
+- `claude` uses the official `anthropic` SDK (optional dependency `picrawler[claude]`), default model `claude-haiku-5-5`, `output_config.effort` from `CLAUDE_EFFORT` (default `low`), no sampling parameters. History holds text only (no thinking blocks), so trimming old turns is safe. Failed or refused turns are rolled back.
+- No automatic fallback: an unreachable local server is an error, never a switch to the paid API.
+
+Tests: `python3 -m pytest tests -q` (fake Ollama, OpenAI-style and Claude servers; needs `sunfounder_voice_assistant` and `anthropic`, no Pi).
+
 ## Running examples
 
 All examples must run on the Raspberry Pi with `sudo` (required by `robot_hat` for GPIO/servo access). Examples are numbered to match the online course at <https://docs.sunfounder.com/projects/pi-crawler/en/latest/python/play_with_python.html>.
@@ -97,13 +108,16 @@ sudo python3 examples/14_do_step.py          # Custom step control
 sudo python3 examples/15_stt.py              # Speech-to-text
 sudo python3 examples/16_tts.py              # Text-to-speech
 
-# Voice AI (17-19)
-sudo python3 examples/17_voice_active_crawler_gpt.py     # OpenAI GPT-4o
-sudo python3 examples/18_voice_active_crawler_ollama.py   # Local Ollama
-sudo python3 examples/19_voice_active_crawler_doubao.py   # Doubao (Chinese)
+# Voice AI (17-22)
+sudo python3 examples/17_online_llm_test.py              # Text chat with OpenAI
+sudo python3 examples/18_voice_active_crawler_gpt.py     # OpenAI GPT-4o
+sudo python3 examples/19_voice_active_crawler_doubao.py  # Doubao (Chinese)
+sudo python3 examples/20_voice_active_crawler_ollama.py  # Local Ollama
+sudo python3 examples/21_voice_active_crawler_ai.py      # Local AI or Claude, per ai_settings.py
+sudo python3 examples/22_ai_chat_test.py                 # Text chat to test ai_settings.py
 ```
 
-Configure API keys in `examples/secret.py` before running LLM-based examples.
+Configure API keys in `examples/secret.py` before running examples 17-19. Examples 21-22 read `examples/ai_settings.py` instead.
 
 ## Calibration data
 
