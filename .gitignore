@@ -7,3 +7,6 @@ test/scene/*
 backups/*
 **secret*
 *.egg-info/
+__pycache__/
+rust/target/
+.lgd-nfy*
