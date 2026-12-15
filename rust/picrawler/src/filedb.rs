@@ -153,13 +153,19 @@ impl FileDb {
         };
         if exists(file_path) {
             if !isfile(file_path) {
-                print(p, "Could not create file, there is a folder with the same name");
+                print(
+                    p,
+                    "Could not create file, there is a folder with the same name",
+                );
                 return Ok(());
             }
         } else {
             if exists(dir) {
                 if !isdir(dir) {
-                    print(p, "Could not create directory, there is a file with the same name");
+                    print(
+                        p,
+                        "Could not create directory, there is a file with the same name",
+                    );
                     return Ok(());
                 }
             } else {

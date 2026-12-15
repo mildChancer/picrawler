@@ -10,3 +10,4 @@ backups/*
 __pycache__/
 rust/target/
 .lgd-nfy*
+.pytest_cache/

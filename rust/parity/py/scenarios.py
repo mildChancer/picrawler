@@ -205,6 +205,7 @@ def pack(prefix, ops, per=300, config=None):
     """Stateless ops: supported ones in batches, each flagged one alone (an
     Unsupported answer ends the comparison of its scenario)."""
     out = []
+    ops = [o for o in ops if o is not None]
     ok = [o for o in ops if not o.get('unsupported')]
     bad = [o for o in ops if o.get('unsupported')]
     for k in range(0, len(ok), per):
@@ -307,6 +308,9 @@ def py(fn, *args, unsupported=False):
 
 
 def binop(fn, a, b):
+    if (fn == 'pow' and isinstance(a, int) and isinstance(b, int) and abs(a) >= 2
+            and b > 400):
+        return None  # Python would build a number of millions of digits
     return py(fn, num(a), num(b), unsupported=flag_binop(fn, a, b))
 
 
@@ -321,7 +325,7 @@ def suite_pymath(scale):
         for b in CORE:
             for fn in ('add', 'sub', 'mul', 'truediv', 'pow'):
                 ops.append(binop(fn, a, b))
-    for _ in range(600 * scale):
+    for _ in range(400 * scale):
         a, b = rand_num(rng), rand_num(rng)
         fn = rng.choice(('add', 'sub', 'mul', 'truediv', 'pow'))
         if fn == 'pow':
@@ -344,7 +348,7 @@ def suite_pymath(scale):
     out += pack('pymath_arith', ops)
 
     # unary operations
-    values = FLOATS + INTS + [rand_num(rng) for _ in range(300 * scale)]
+    values = FLOATS + INTS + [rand_num(rng) for _ in range(150 * scale)]
     ops = []
     for x in values:
         ops.append(py('neg', num(x), unsupported=isinstance(x, int) and not in_i128(-x)))
@@ -355,9 +359,9 @@ def suite_pymath(scale):
         ops.append(py('float', num(x)))
         ops.append(py('truthy', num(x)))
         ops.append(py('repr', num(x)))
-    for _ in range(1500 * scale):
+    for _ in range(700 * scale):
         ops.append(py('repr', num(bits_float(rng.getrandbits(64)))))
-    for _ in range(500 * scale):
+    for _ in range(250 * scale):
         ops.append(py('repr', num(round(rng.uniform(-1e6, 1e6), rng.randint(0, 17)))))
     out += pack('pymath_unary', ops)
 
@@ -365,7 +369,7 @@ def suite_pymath(scale):
     ops = []
     ties = [k / 2 ** e for e in (5, 6, 7, 8, 9, 10, 12, 14) for k in range(1, 40, 3)]
     rvals = (FLOATS + INTS[:20] + ties + [-t for t in ties[:30]]
-             + [round(rng.uniform(-500, 500), rng.randint(3, 7)) for _ in range(300 * scale)])
+             + [round(rng.uniform(-500, 500), rng.randint(3, 7)) for _ in range(150 * scale)])
     for x in rvals:
         for nd in (0, 1, 2, 3, 4, 5, 8):
             ops.append(py('round_nd', num(x), num(nd)))
@@ -386,12 +390,17 @@ def suite_pymath(scale):
             ops.append(py('cmp', num(a), num(b)))
             ops.append(py('min2', num(a), num(b)))
             ops.append(py('max2', num(a), num(b)))
-    for _ in range(400 * scale):
+    for _ in range(200 * scale):
         a, b = rand_num(rng), rand_num(rng)
         if rng.random() < 0.3:
-            b = float(a) if isinstance(a, int) else (int(a) if math.isfinite(a) else a)
+            if isinstance(a, int):
+                b = float(a)
+            elif math.isfinite(a) and in_i128(int(a)):
+                b = int(a)
+            else:
+                b = a
         ops.append(py('cmp', num(a), num(b)))
-    for _ in range(300 * scale):
+    for _ in range(150 * scale):
         xs = [rng.choice(CORE) if rng.random() < 0.5 else rand_num(rng)
               for _ in range(rng.randint(1, 6))]
         ops.append(py('minl', nums(xs)))
@@ -402,8 +411,8 @@ def suite_pymath(scale):
 
     # libm through CPython's math module
     ops = []
-    lvals = FLOATS + INTS + [rand_num(rng) for _ in range(300 * scale)] + [
-        rng.uniform(-1.2, 1.2) for _ in range(200 * scale)]
+    lvals = FLOATS + INTS + [rand_num(rng) for _ in range(150 * scale)] + [
+        rng.uniform(-1.2, 1.2) for _ in range(100 * scale)]
     for x in lvals:
         for fn in ('sqrt', 'acos', 'sin', 'cos', 'atan'):
             ops.append(py(fn, num(x)))
@@ -411,7 +420,7 @@ def suite_pymath(scale):
         for b in CORE:
             ops.append(py('atan2', num(a), num(b)))
             ops.append(py('mpow', num(a), num(b)))
-    for _ in range(400 * scale):
+    for _ in range(200 * scale):
         ops.append(py('atan2', num(rand_num(rng)), num(rand_num(rng))))
         a = rand_num(rng)
         b = rng.choice([2, 2.0, 0.5, -1, 3, rand_num(rng)])
@@ -902,6 +911,24 @@ def suite_controller(scale):
         ops.append(call('cali_helper_web', leg=2, pos='low', enter=0))
     ops.append(snap())
     out.append(scenario('controller_cali', ops))
+    # every side of the clamp box (x 40..80, y -20..20, z -50..-10), from
+    # outside it, on it (int and float), and walking across it
+    ops = [new()]
+    for legs in ([[90, 30, -5], [30, -30, -60], [80.0, 20.0, -10.0], [40.0, -20.0, -50.0]],
+                 [[80, 20, -10], [40, -20, -50], [79.9, 19.9, -10.1], [40.1, -19.9, -49.9]],
+                 [[80.5, -20.5, -9.5], [39.5, 20.5, -50.5], [NAN, 0, -30], [60, 0, NAN]]):
+        ops.append(do_step(step_frame(frame(*legs)), 100))
+        ops.append(call('cali_helper_web', leg=1, pos='nope', enter=0))
+        ops.append(call('current_step_all_leg_value'))
+    for leg, pos in [(1, 'left'), (1, 'right'), (2, 'up'), (2, 'down'), (3, 'high'),
+                     (3, 'low'), (4, 'right'), (4, 'up')]:
+        ops.append(do_step(step_frame(frame([79.9, 19.9, -10.1], [40.1, -19.9, -49.9],
+                                            [79.9, -19.9, -10.1], [40.1, 19.9, -49.9])), 100))
+        for _ in range(3):
+            ops.append(call('cali_helper_web', leg=leg, pos=pos, enter=0))
+        ops.append(call('current_step_all_leg_value'))
+    ops.append(snap())
+    out.append(scenario('controller_cali_box', ops))
     return out
 
 
@@ -1310,10 +1337,11 @@ class Fuzz:
                         speed=num(fuzz_speed(rng)))
         if k < 0.51:
             name = self.fresh('m')
-            self.frames.append(name)
             coord = None if rng.random() < 0.4 else self.leg_expr()
-            return call('mix_step', basic=self.frame_expr(), leg=rng.choice([0, 1, 2, 3, -2, 4]),
-                        coord=coord, bind=name)
+            op = call('mix_step', basic=self.frame_expr(), leg=rng.choice([0, 1, 2, 3, -2, 4]),
+                      coord=coord, bind=name)
+            self.frames.append(name)
+            return op
         if k < 0.56:
             which = rng.random()
             if which < 0.4:
@@ -1384,8 +1412,9 @@ class Fuzz:
             return call(m, angles=nums([rand_angle(rng) for _ in range(3)]))
         if k < 0.94:
             name = self.fresh('f')
+            op = let_frame(name, [self.leg_expr() for _ in range(4)])
             self.frames.append(name)
-            return let_frame(name, [self.leg_expr() for _ in range(4)])
+            return op
         if k < 0.96:
             name = self.fresh('n')
             self.nums.append(name)

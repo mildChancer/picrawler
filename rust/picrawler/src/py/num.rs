@@ -110,10 +110,16 @@ impl Num {
         self.py_cmp(o.into()) == Some(Ordering::Greater)
     }
     pub fn py_le(self, o: impl Into<Num>) -> bool {
-        matches!(self.py_cmp(o.into()), Some(Ordering::Less | Ordering::Equal))
+        matches!(
+            self.py_cmp(o.into()),
+            Some(Ordering::Less | Ordering::Equal)
+        )
     }
     pub fn py_ge(self, o: impl Into<Num>) -> bool {
-        matches!(self.py_cmp(o.into()), Some(Ordering::Greater | Ordering::Equal))
+        matches!(
+            self.py_cmp(o.into()),
+            Some(Ordering::Greater | Ordering::Equal)
+        )
     }
 
     /// `bool(x)`.

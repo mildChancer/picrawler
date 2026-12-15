@@ -42,13 +42,15 @@ impl I2c {
     /// listed address that is present (else the first one).
     pub fn new(p: &mut dyn Platform, address: &[i64], bus: i64) -> PyResult<I2c> {
         let handle = p.smbus_open(bus)?;
-        let mut i2c = I2c { bus, handle, address: 0 };
+        let mut i2c = I2c {
+            bus,
+            handle,
+            address: 0,
+        };
         let connected = i2c.scan(p)?;
         i2c.address = match address.iter().find(|a| connected.contains(a)) {
             Some(&a) => a,
-            None => *address
-                .first()
-                .ok_or_else(PyErr::list_index)?,
+            None => *address.first().ok_or_else(PyErr::list_index)?,
         };
         Ok(i2c)
     }
@@ -56,7 +58,11 @@ impl I2c {
     /// `I2C.scan()`: run `i2cdetect -y <bus>` and parse its table.
     pub fn scan(&self, p: &mut dyn Platform) -> PyResult<Vec<i64>> {
         let path = p.command_path("i2cdetect")?;
-        let prog = if path.is_empty() { "i2cdetect" } else { path.as_str() };
+        let prog = if path.is_empty() {
+            "i2cdetect"
+        } else {
+            path.as_str()
+        };
         let cmd = format!("{} -y {}", prog, self.bus);
         let output = p.run_command(&cmd)?;
         parse_i2cdetect(&output)
@@ -136,7 +142,12 @@ impl Pwm {
         } else {
             6
         };
-        let mut pwm = Pwm { i2c, channel, timer_index, prescaler: 0 };
+        let mut pwm = Pwm {
+            i2c,
+            channel,
+            timer_index,
+            prescaler: 0,
+        };
         pwm.freq(p, Int(50))?;
         Ok(pwm)
     }
@@ -246,7 +257,11 @@ impl Servo {
     }
 
     /// `Servo.pulse_width_time(us)`.
-    pub fn pulse_width_time(&mut self, p: &mut dyn Platform, pulse_width_time: Num) -> PyResult<()> {
+    pub fn pulse_width_time(
+        &mut self,
+        p: &mut dyn Platform,
+        pulse_width_time: Num,
+    ) -> PyResult<()> {
         let mut pwt = pulse_width_time;
         if pwt.py_gt(Int(MAX_PW as i128)) {
             pwt = Int(MAX_PW as i128);
@@ -271,7 +286,12 @@ pub fn set_pin(p: &mut dyn Platform, pin: i64, value: bool) -> PyResult<()> {
     } else {
         return Err(PyErr::new(PyExc::NameError, "name 'error' is not defined"));
     };
-    let cmd = format!("{} set {} op {}", pincmd, pin, if value { "dh" } else { "dl" });
+    let cmd = format!(
+        "{} set {} op {}",
+        pincmd,
+        pin,
+        if value { "dh" } else { "dl" }
+    );
     p.run_command(&cmd)?;
     Ok(())
 }

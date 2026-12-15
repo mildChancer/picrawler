@@ -1,6 +1,6 @@
 # Picrawler → Rust rewrite plan
 
-Status: **in progress**. This file is the source of truth for the rewrite: scope,
+Status: **sections 1–6 ported and parity-green; Linux backend unproven on hardware.** This file is the source of truth for the rewrite: scope,
 architecture, the parity contract the tests enforce, every Python quirk we keep on
 purpose, and what is done. Update the status tables in the same commit as the work.
 
@@ -24,8 +24,8 @@ rust/
     src/py/               Section 1: CPython semantics
       num.rs                Num = Python int | float, arithmetic with CPython rules
       math.rs               math.sqrt/acos/sin/cos/atan/atan2/pow, float ** 2, errno handling
-      fmt.rs                float repr, list repr, round(x, n), round(x), int(x)
-      parse.rs              float(str), str.strip/split semantics used by fileDB
+      fmt.rs                float repr, list repr
+      text.rs               float(str), int(str, 16), str.strip, repr(str), universal-newline lines
       err.rs                PyErr (exception kind + exact CPython message)
     src/kinematics.rs     Section 2: coord2polar, polar2coord, limit, limit_angle
     src/gait.rs           Section 3: MoveList (gait tables, decorators, name lookup)
@@ -42,6 +42,7 @@ rust/
     fixtures/*.json         scenarios + outputs recorded from the real Python code
     py/py_oracle.py         runs the same scenarios against the REAL picrawler + robot_hat
     py/scenarios.py         deterministic suites + seeded fuzz generators
+    py/run.py               build, run both oracles per suite, compare, record fixtures
     py/test_parity.py       pytest: run both oracles, require identical output
 ```
 
@@ -49,12 +50,17 @@ Everything that touches the outside world goes through `Platform`:
 
 | Python call | `Platform` method | Sim (tests) | Linux backend |
 |---|---|---|---|
-| `smbus2.SMBus.write_*` | `i2c_write_*` | records event, can inject `OSError` | `ioctl(I2C_SLAVE)` + `ioctl(I2C_SMBUS)` like smbus2 |
-| `I2C.scan()` (`i2cdetect -y 1`) | `i2c_scan` | configured list | runs `i2cdetect` and parses like robot_hat |
-| `device.set_pin` (`pinctrl`/`raspi-gpio`) | `gpio_set` | records | same commands as robot_hat |
-| `time.sleep`, `time.time` | `sleep`, `now` | virtual clock | real clock |
-| `print` | `print` | records | stdout |
-| `os.popen("sudo chmod/chown …")` | `shell` | records | `/bin/sh -c` |
+| `smbus2.SMBus(bus)` | `smbus_open` | records, can inject `OSError` | `open(/dev/i2c-N)` + `ioctl(I2C_FUNCS)` like smbus2 |
+| `SMBus.write_word_data` | `smbus_write_word_data` | records, can inject `OSError` | `ioctl(I2C_SLAVE)` (cached) + `ioctl(I2C_SMBUS)` |
+| `utils.command_exists` / `command_path` | `command_exists` / `command_path` | configured | `which` / shutil.which rules |
+| `utils.run_command` (`i2cdetect`, `pinctrl`) | `run_command` | configured scan outputs | `/bin/sh -c`, stdout+stderr |
+| `os.popen("sudo chmod/chown …")` | `popen` | records | `/bin/sh -c`, reaped in the background |
+| `time.sleep`, `time.time` | `sleep`, `time` | virtual clock | real clock |
+| `print` | `stdout` | records | stdout |
+| `robot_hat.robot.User` | `user_name` | configured | `$SUDO_USER` or `$LOGNAME` via the shell |
+
+Parsing `i2cdetect` output, the retry loop, PWM registers, MCU reset and the offsets
+file logic live in the core crate, so the simulator exercises them exactly.
 
 ## 3. Sections (port units)
 
@@ -62,13 +68,13 @@ Each section names the Python source it ports and the parity suites that prove i
 
 | # | Section | Python source | Rust | Parity suites | Status |
 |---|---|---|---|---|---|
-| 1 | Python numeric layer | CPython `int`/`float` ops, `math`, `round`, `repr`, `float()`, `min`/`max`, `int()`, `abs` | `py::*` | `pymath_*` (≈100k values incl. ties, specials, extremes) | planned |
-| 2 | Kinematics | `Picrawler.coord2polar`, `polar2coord`, `limit`, `limit_angle` | `kinematics` | `kinematics_*` | planned |
-| 3 | Gaits | `Picrawler.MoveList` (16 gaits, `check_stand`, `normal_action`, `turn_angle_coord`, body helpers, `dance`, `__getitem__`) | `gait` | `gaits_*` (every gait × state × stand_position) | planned |
-| 4 | Controller | `Picrawler.__init__`, `do_step`, `set_angle`, `do_action`, `add_action`, `do_single_leg`, `mix_step`, `current_step_*`, `cali_helper_web` | `crawler` | `controller_*`, `fuzz_*` | planned |
-| 5 | Robot + offsets file | `robot_hat.Robot`, `robot_hat.fileDB` | `robot`, `filedb` | `robot_*`, `filedb_*` | planned |
-| 6 | HAT driver | `robot_hat.Servo`, `PWM`, `I2C` (write dispatch, retry, address scan), `device.reset_mcu` | `hat`, `platform` | exact SMBus traces in every suite, `i2c_faults_*` | planned |
-| 6b | Linux backend | smbus2 ioctls, `i2cdetect`, `pinctrl` | `linux` (feature) | compile-only here; **unproven until run on a Pi** | planned |
+| 1 | Python numeric layer | CPython `int`/`float` ops, `math`, `round`, `repr`, `float()`, `int(s, 16)`, `str.strip`, `min`/`max`, `int()`, `abs` | `py::*` | `pymath` (17k ops: ties, specials, extremes, random bit patterns; `--scale 5`: 68k) | **done, parity green** |
+| 2 | Kinematics | `Picrawler.coord2polar`, `polar2coord`, `limit`, `limit_angle` | `kinematics` | `kinematics` | **done, parity green** |
+| 3 | Gaits | `Picrawler.MoveList` (16 gaits, `check_stand`, `normal_action`, `turn_angle_coord`, body helpers, `dance`, `__getitem__`) | `gait` | `gaits` (every gait × random MoveList states), `names` (D3) | **done, parity green** |
+| 4 | Controller | `Picrawler.__init__`, `do_step`, `set_angle`, `do_action`, `add_action`, `do_single_leg`, `mix_step`, `current_step_*`, `cali_helper_web` | `crawler` | `controller`, `fuzz` | **done, parity green** |
+| 5 | Robot + offsets file | `robot_hat.Robot`, `robot_hat.fileDB` | `robot`, `filedb` | `robot`, `filedb` | **done, parity green** |
+| 6 | HAT driver | `robot_hat.Servo`, `PWM`, `I2C` (write dispatch, retry, address scan), `device.reset_mcu` | `hat`, `platform` | exact SMBus traces in every suite, `hat` (fault injection, scan outputs, GPIO tools) | **done, parity green** |
+| 6b | Linux backend | smbus2 ioctls, `i2cdetect`, `pinctrl` | `linux` (feature) | compiles and passes clippy; **unproven until run on a Pi** | written |
 | 7 | Python bindings | public `Picrawler` API | `picrawler-py` (PyO3) | rerun the parity suites through the bindings | later |
 | 8 | Quirk fixes | §6 | opt-in `Fixes` flags | new expected outputs per fix | later |
 | 9 | Rust examples / CLI | `examples/*.py` motion examples | `examples/` | manual on hardware | later |
@@ -92,9 +98,16 @@ caller holds, snapshot). Both oracles run it from a fresh process state and must
    **aliasing structure** (which leg lists are the same object).
 6. **Offsets file**: exact bytes, plus created directories.
 
-Python side: `py_oracle.py` imports the real `picrawler` and `robot_hat` and fakes only the
-lowest layer (`smbus2.SMBus`, `I2C.scan`, `device.set_pin`, `time.sleep/time`, `os.popen`,
-stdout). Nothing above that is touched.
+Python side: `py_oracle.py` imports the real `picrawler` (this checkout) and `robot_hat` and
+fakes only the lowest layer: the `SMBus` object, `command_exists`/`command_path`/`run_command`,
+`os.popen`, `time.sleep`/`time.time`, `robot_hat.robot.User` and stdout. Nothing above that is
+touched. Both oracles use the real file system for the offsets file, in a private directory per
+scenario (its path is written `$TMP` in outputs), under umask 022.
+
+Ops the generator flags `"unsupported": true` are outside the contract (§7). Rust may answer
+them with `Unsupported`, which ends the comparison of that scenario; if Rust answers anything
+else, it must equal Python. Flags are derived from Python's own behaviour (action names by
+evaluating them like `MoveList.__getitem__` does), never from the Rust tables.
 
 Why bit-exact is achievable: the Rust code evaluates every Python expression in the same
 order with the same IEEE operations, calls the same glibc libm functions at run time
@@ -108,11 +121,30 @@ on the Pi, compare against Python on that Pi.
 | Layer | Command | Needs |
 |---|---|---|
 | A. Rust unit tests | `cargo test` (in `rust/`) | Rust |
-| B. Live differential parity | `python3 -m pytest rust/parity/py -q` | Rust, Python 3.13, robot_hat 2.5.x (+ its import deps) |
-| C. Golden fixtures | `cargo test -p picrawler-parity` | Rust only (replays recorded Python outputs) |
+| B. Live differential parity | `python3 -m pytest rust/parity/py -q` or `python3 rust/parity/py/run.py [suite…] [--scale N]` | Rust, Python 3.13, robot_hat 2.5.x (+ its import deps) |
+| C. Golden fixtures | `cargo test -p picrawler-parity` (part of `cargo test`) | Rust only (replays recorded Python outputs) |
 | D. Hardware acceptance | manual on a Pi (phase 6b/9) | PiCrawler |
 
 Regenerate fixtures after an intentional change: `python3 rust/parity/py/run.py --write-fixtures`.
+Fixtures keep each op's Python result (a 64-bit hash when the result is over 512 bytes) and the
+count + hash of its events, so layer C checks everything layer B does; use layer B to see a
+full diff. The fixture suites run one at a time because the mutable defaults are process-wide
+(D11).
+
+Suites: `pymath`, `kinematics`, `gaits`, `names`, `controller`, `robot`, `hat`, `filedb`,
+`fuzz`: 1,180 scenarios and 24,207 ops at `--scale 1`, all identical. A `--scale 5` run of
+`pymath`, `kinematics`, `gaits` and `fuzz` (about 88k ops, made before the `pymath` random
+counts were halved) was identical too.
+
+**Mutation check.** The harness was itself tested by injecting 14 deliberate bugs into the
+Rust port one at a time (Q1 "fixed", IK clamp 91.58→91.59, max dps 428→429, I2C retries 5→4,
+fileDB reading the last line, the calibration clamp box, the `chmod` command text, the MCU
+reset sleep, the "No such action" text, `str.strip` missing U+0085, `min` tie order, `round`
+ties, the `math domain error` text, `repr` tie rounding). Layer B caught all 14 (the clamp box
+only after `controller_cali_box` was added); layer C was checked with one of them (max dps), which 5 fixture suites caught.
+
+**Bugs the parity run found and fixed**: float `repr` rounded the 17th digit of an exact
+decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it to even.
 
 ## 6. Quirk register (kept on purpose; fix later behind opt-in flags)
 
@@ -150,24 +182,27 @@ Regenerate fixtures after an intentional change: `python3 rust/parity/py/run.py 
 | ID | Boundary |
 |---|---|
 | D1 | A leg is exactly 3 numbers (type-enforced). Python raises `ValueError` on unpack otherwise. |
-| D2 | Ints must stay within `i64`; beyond that Rust returns `PyExc::Unsupported` (Python uses bigints). Inputs are expected within ±2^53. |
+| D2 | Ints are `i128`; a result outside it returns `PyExc::Unsupported` (Python uses bigints). `int / int` where either operand is not exactly representable as a float (|x| > 2^53 and inexact) is `Unsupported` (CPython divides those exactly). `int ** int` with an exponent beyond `u32`, `round(x, n<0)`, `int(s, 16)` beyond `i64`, and a negative float to a fractional power (Python returns a complex) are `Unsupported`. |
 | D3 | Action names: the 16 gaits (with Python's space→underscore rule) and custom actions behave identically; other plain identifiers fall back exactly like Python's `AttributeError`. Names Python would resolve to other `MoveList` attributes, evaluate as expressions, reject as syntax, or NFKC-normalise (non-ASCII) return `PyExc::Unsupported`. |
 | D4 | NaN sign/payload is not compared. |
 | D5 | Messages follow CPython 3.13 (3.14 rewords some `math` errors). |
-| D6 | Non-ASCII text in the offsets file is rejected with `ValueError`; Python's `float()` may accept Unicode digits. |
+| D6 | Text conversions need no Unicode database: Unicode whitespace is handled exactly (`strip`, `float()`, `int(s, 16)`), but any other non-ASCII character in a number (Python accepts Unicode digits) and `repr()` of non-ASCII text in an error message return `Unsupported`. |
 | D7 | Aliasing: the handle API (`LegCell`, `SharedList`) reproduces Python list identity; the value API copies (= a Python caller that never mutates returned lists). |
 | D8 | Outer lists (frames, step lists, custom action lists) are copied on input; Python keeps the caller's list object in `add_action`. |
-| D9 | Unobservable internals are not modelled: PWM `_freq`, the module-global `timer` table, loggers, `last_move_time`. |
+| D9 | Unobservable internals are not modelled: PWM `_freq`, the module-global `timer` table, loggers, `last_move_time`. The `ZeroDivisionError` a zero prescaler/period would raise is kept. |
 | D10 | The default offsets path (`~/.config/.picrawler.config`) is resolved on first use, not at import. |
 | D11 | Process-wide Python state (mutable defaults) is process-wide in Rust too; `reset_mutable_defaults()` exists for test isolation. |
+| D12 | Pins are integer channels; robot_hat's `"P<n>"` strings and float channels are not accepted. |
+| D13 | The offsets file must be valid UTF-8 for `fileDB.set` (Python raises `UnicodeDecodeError`, Rust `Unsupported`); `get` falls back to the default in both. A NUL byte in its path is `Unsupported`. |
+| D14 | Gait frames and custom actions hold leg lists only; other Python objects inside a frame (tuples, numbers, dicts) are not representable. |
 
 ## 8. Phases and status
 
 | Phase | Content | Status |
 |---|---|---|
-| 0 | Plan, workspace, parity harness | in progress |
-| 1–6 | Sections 1–6 with parity suites green | in progress |
-| 6b | Linux backend: written + compiled; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | planned |
+| 0 | Plan, workspace, parity harness | done |
+| 1–6 | Sections 1–6 with parity suites green | done |
+| 6b | Linux backend: written + compiled; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | written, unproven |
 | 7 | PyO3 bindings: proxy list types that keep Python identity semantics; rerun parity through them | later |
 | 8 | Opt-in quirk fixes (§6), each with its own expected outputs | later |
 | 9 | Rust motion examples and CLI | later |

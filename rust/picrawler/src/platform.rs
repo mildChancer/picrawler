@@ -48,7 +48,13 @@ pub enum Event {
     /// `SMBus(bus)`; `h` numbers bus objects in creation order.
     Open { bus: i64, h: usize, fail: bool },
     /// `write_word_data` on bus object `h`; `fail` when it raised `OSError`.
-    WriteWord { h: usize, addr: i64, reg: i64, value: i128, fail: bool },
+    WriteWord {
+        h: usize,
+        addr: i64,
+        reg: i64,
+        value: i128,
+        fail: bool,
+    },
     /// `command_exists(cmd)`.
     Which { cmd: String, found: bool },
     /// `command_path(cmd)`.
@@ -161,7 +167,10 @@ impl Platform for SimPlatform {
         s.opens += 1;
         s.events.push(Event::Open { bus, h, fail });
         if fail {
-            return Err(PyErr::os_error(libc::ENOENT, Some(&format!("/dev/i2c-{}", bus))));
+            return Err(PyErr::os_error(
+                libc::ENOENT,
+                Some(&format!("/dev/i2c-{}", bus)),
+            ));
         }
         Ok(h)
     }
@@ -176,7 +185,13 @@ impl Platform for SimPlatform {
         let mut s = self.state();
         let fail = s.config.fail_writes.contains(&s.writes);
         s.writes += 1;
-        s.events.push(Event::WriteWord { h: handle, addr, reg, value, fail });
+        s.events.push(Event::WriteWord {
+            h: handle,
+            addr,
+            reg,
+            value,
+            fail,
+        });
         if fail {
             return Err(PyErr::os_error(libc::EREMOTEIO, None));
         }
@@ -186,7 +201,10 @@ impl Platform for SimPlatform {
     fn command_exists(&mut self, cmd: &str) -> PyResult<bool> {
         let mut s = self.state();
         let found = s.config.which_found.iter().any(|c| c == cmd);
-        s.events.push(Event::Which { cmd: cmd.to_string(), found });
+        s.events.push(Event::Which {
+            cmd: cmd.to_string(),
+            found,
+        });
         Ok(found)
     }
 
@@ -199,13 +217,18 @@ impl Platform for SimPlatform {
             .find(|(c, _)| c == cmd)
             .map(|(_, p)| p.clone())
             .unwrap_or_default();
-        s.events.push(Event::Path { cmd: cmd.to_string(), path: path.clone() });
+        s.events.push(Event::Path {
+            cmd: cmd.to_string(),
+            path: path.clone(),
+        });
         Ok(path)
     }
 
     fn run_command(&mut self, cmd: &str) -> PyResult<String> {
         let mut s = self.state();
-        s.events.push(Event::Run { cmd: cmd.to_string() });
+        s.events.push(Event::Run {
+            cmd: cmd.to_string(),
+        });
         if !cmd.contains("i2cdetect") {
             return Ok(String::new());
         }
@@ -219,7 +242,9 @@ impl Platform for SimPlatform {
     }
 
     fn popen(&mut self, cmd: &str) -> PyResult<()> {
-        self.state().events.push(Event::Popen { cmd: cmd.to_string() });
+        self.state().events.push(Event::Popen {
+            cmd: cmd.to_string(),
+        });
         Ok(())
     }
 
@@ -239,7 +264,9 @@ impl Platform for SimPlatform {
         if let Some(Event::Print { text: t }) = s.events.last_mut() {
             t.push_str(text);
         } else {
-            s.events.push(Event::Print { text: text.to_string() });
+            s.events.push(Event::Print {
+                text: text.to_string(),
+            });
         }
     }
 

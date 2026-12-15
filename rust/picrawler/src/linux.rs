@@ -68,7 +68,9 @@ impl Drop for LinuxPlatform {
 }
 
 fn last_errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
 }
 
 /// Run `cmd` with `/bin/sh -c`, stdout and stderr merged, like
@@ -82,7 +84,10 @@ fn shell_output(cmd: &str) -> PyResult<Vec<u8>> {
     // SAFETY: the descriptors are fresh and owned by these Files.
     let (mut reader, writer) = unsafe {
         use std::os::fd::FromRawFd;
-        (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+        (
+            std::fs::File::from_raw_fd(fds[0]),
+            std::fs::File::from_raw_fd(fds[1]),
+        )
     };
     let writer2 = writer
         .try_clone()
@@ -191,7 +196,11 @@ impl Platform for LinuxPlatform {
         // then the sbin directories: isfile() and access(X_OK)
         for d in ["/usr/sbin", "/sbin", "/usr/local/sbin"] {
             let name = join(d, cmd);
-            if std::fs::metadata(&name).map(|m| m.is_file()).unwrap_or(false) && x_ok(&name) {
+            if std::fs::metadata(&name)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+                && x_ok(&name)
+            {
                 return Ok(name);
             }
         }
@@ -229,7 +238,10 @@ impl Platform for LinuxPlatform {
             return Err(PyErr::value("sleep length must be non-negative"));
         }
         let d = Duration::try_from_secs_f64(s).map_err(|_| {
-            PyErr::new(PyExc::OverflowError, "timestamp too large to convert to C PyTime_t")
+            PyErr::new(
+                PyExc::OverflowError,
+                "timestamp too large to convert to C PyTime_t",
+            )
         })?;
         std::thread::sleep(d);
         Ok(())

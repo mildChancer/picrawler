@@ -125,7 +125,10 @@ pub type PyResult<T> = Result<T, PyErr>;
 
 impl PyErr {
     pub fn new(exc: PyExc, msg: impl Into<String>) -> PyErr {
-        PyErr { exc, msg: msg.into() }
+        PyErr {
+            exc,
+            msg: msg.into(),
+        }
     }
     pub fn value(msg: impl Into<String>) -> PyErr {
         PyErr::new(PyExc::ValueError, msg)

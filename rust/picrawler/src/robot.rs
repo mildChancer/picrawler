@@ -7,7 +7,9 @@ use crate::hat::Servo;
 use crate::platform::Platform;
 use crate::py::fmt::list_repr;
 use crate::py::text::{float_from_str, strip, strip_chars};
-use crate::py::{list_get, n, py_index, py_max, py_max2, py_min2, Float, Int, Num, PyErr, PyResult};
+use crate::py::{
+    list_get, n, py_index, py_max, py_max2, py_min2, Float, Int, Num, PyErr, PyResult,
+};
 
 /// `Robot.max_dps`: degrees per second a servo can do at 4.8 V.
 pub const MAX_DPS: i64 = 428;
@@ -58,7 +60,9 @@ impl Robot {
         let init_angles: Vec<Num> = match init_angles {
             None => vec![Int(0); pin_num],
             Some(a) if a.len() != pin_num => {
-                return Err(PyErr::value("init angels numbers do not match pin numbers "))
+                return Err(PyErr::value(
+                    "init angels numbers do not match pin numbers ",
+                ))
             }
             Some(a) => a.to_vec(),
         };

@@ -5,14 +5,14 @@
 //! `rust/PLAN.md` for the parity contract, the quirk register and the
 //! documented boundaries.
 
-pub mod py;
 pub mod cell;
-pub mod gait;
-pub mod kinematics;
-pub mod platform;
-pub mod hat;
-pub mod filedb;
-pub mod robot;
 pub mod crawler;
+pub mod filedb;
+pub mod gait;
+pub mod hat;
+pub mod kinematics;
 #[cfg(feature = "linux")]
 pub mod linux;
+pub mod platform;
+pub mod py;
+pub mod robot;

@@ -117,28 +117,100 @@ pub const GAITS: [&str; 16] = [
 /// CPython 3.13). `MoveList[name]` would return these objects, which the
 /// port does not model (PLAN.md D3).
 const OTHER_ATTRS: &[&str] = &[
-    "LENGTH_SIDE", "TEMP_A", "TEMP_ALPHA", "TEMP_B", "TEMP_C", "TURN_X0", "TURN_X1",
-    "TURN_Y0", "TURN_Y1", "X_DEFAULT", "X_START", "X_TURN", "Y_DEFAULT", "Y_START",
-    "Y_TURN", "Y_WAVE", "Z_DEFAULT", "Z_PUSH", "Z_TURN", "Z_UP", "Z_WAVE", "__class__",
-    "__class_getitem__", "__contains__", "__delattr__", "__delitem__", "__dict__",
-    "__dir__", "__doc__", "__eq__", "__firstlineno__", "__format__", "__ge__",
-    "__getattribute__", "__getitem__", "__getstate__", "__gt__", "__hash__", "__init__",
-    "__init_subclass__", "__ior__", "__iter__", "__le__", "__len__", "__lt__",
-    "__module__", "__ne__", "__new__", "__or__", "__reduce__", "__reduce_ex__",
-    "__repr__", "__reversed__", "__ror__", "__setattr__", "__setitem__", "__sizeof__",
-    "__static_attributes__", "__str__", "__subclasshook__", "__weakref__", "angle",
-    "check_stand", "clear", "copy", "fromkeys", "get", "is_sit", "is_stand", "items",
-    "keys", "move_body_absolute", "normal_action", "pop", "popitem", "ready_state",
-    "recovery_step", "rotate_body_absolute_x", "rotate_body_absolute_y", "setdefault",
-    "stand_position", "to_rad", "turn_angle_coord", "update", "values", "z_current",
+    "LENGTH_SIDE",
+    "TEMP_A",
+    "TEMP_ALPHA",
+    "TEMP_B",
+    "TEMP_C",
+    "TURN_X0",
+    "TURN_X1",
+    "TURN_Y0",
+    "TURN_Y1",
+    "X_DEFAULT",
+    "X_START",
+    "X_TURN",
+    "Y_DEFAULT",
+    "Y_START",
+    "Y_TURN",
+    "Y_WAVE",
+    "Z_DEFAULT",
+    "Z_PUSH",
+    "Z_TURN",
+    "Z_UP",
+    "Z_WAVE",
+    "__class__",
+    "__class_getitem__",
+    "__contains__",
+    "__delattr__",
+    "__delitem__",
+    "__dict__",
+    "__dir__",
+    "__doc__",
+    "__eq__",
+    "__firstlineno__",
+    "__format__",
+    "__ge__",
+    "__getattribute__",
+    "__getitem__",
+    "__getstate__",
+    "__gt__",
+    "__hash__",
+    "__init__",
+    "__init_subclass__",
+    "__ior__",
+    "__iter__",
+    "__le__",
+    "__len__",
+    "__lt__",
+    "__module__",
+    "__ne__",
+    "__new__",
+    "__or__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__repr__",
+    "__reversed__",
+    "__ror__",
+    "__setattr__",
+    "__setitem__",
+    "__sizeof__",
+    "__static_attributes__",
+    "__str__",
+    "__subclasshook__",
+    "__weakref__",
+    "angle",
+    "check_stand",
+    "clear",
+    "copy",
+    "fromkeys",
+    "get",
+    "is_sit",
+    "is_stand",
+    "items",
+    "keys",
+    "move_body_absolute",
+    "normal_action",
+    "pop",
+    "popitem",
+    "ready_state",
+    "recovery_step",
+    "rotate_body_absolute_x",
+    "rotate_body_absolute_y",
+    "setdefault",
+    "stand_position",
+    "to_rad",
+    "turn_angle_coord",
+    "update",
+    "values",
+    "z_current",
 ];
 
 /// Python's hard keywords: `self.<keyword>` is a syntax error.
 const KEYWORDS: &[&str] = &[
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
-    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
-    "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
-    "return", "try", "while", "with", "yield",
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
 ];
 
 fn is_plain_identifier(s: &str) -> bool {
@@ -319,13 +391,48 @@ impl MoveList {
                 let zc = s.z_current;
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xt, ys, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xd, yd * 2, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xd, yd * 2, zc)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, yd * 2, zc)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, yd * 2, zu)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xt, ys, zu)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd * 2, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd * 2, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd * 2, zc)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd * 2, zu)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
                 ])
             })
         })
@@ -337,13 +444,48 @@ impl MoveList {
                 let zc = s.z_current;
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xt, ys, zu)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xd, yd * 2, zu)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xd, yd * 2, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd * 2, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
-                    vec![leg(xd, yd * 2, zu)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
-                    vec![leg(xt, ys, zu)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd * 2, zu)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd * 2, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd * 2, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd * 2, zu)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
+                    vec![
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
                 ])
             })
         })
@@ -357,12 +499,42 @@ impl MoveList {
                 let (x1, y1, x0, y0) = (d.turn_x1, d.turn_y1, d.turn_x0, d.turn_y0);
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xt, ys, zu)?, leg(xd, yd, zc)?],
-                    vec![leg(x1, y1, zc)?, leg(x1, y1, zc)?, leg(x0, y0, zu)?, leg(x0, y0, zc)?],
-                    vec![leg(x1, y1, zc)?, leg(x1, y1, zc)?, leg(x0, y0, zc)?, leg(x0, y0, zc)?],
-                    vec![leg(x1, y1, zc)?, leg(x1, y1, zc)?, leg(x0, y0, zc)?, leg(x0, y0, zu)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xt, ys, zu)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x1, y1, zc)?,
+                        leg(x0, y0, zu)?,
+                        leg(x0, y0, zc)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x1, y1, zc)?,
+                        leg(x0, y0, zc)?,
+                        leg(x0, y0, zc)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x1, y1, zc)?,
+                        leg(x0, y0, zc)?,
+                        leg(x0, y0, zu)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
                 ])
             })
         })
@@ -377,12 +549,42 @@ impl MoveList {
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 // Leg 4 uses TURN_X1 as its y coordinate in frames 2-4 (PLAN.md Q1).
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xt, ys, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(x0, y0, zc)?, leg(x0, y0, zu)?, leg(x1, y1, zc)?, leg(x1, x1, zc)?],
-                    vec![leg(x0, y0, zc)?, leg(x0, y0, zc)?, leg(x1, y1, zc)?, leg(x1, x1, zc)?],
-                    vec![leg(x0, y0, zu)?, leg(x0, y0, zc)?, leg(x1, y1, zc)?, leg(x1, x1, zc)?],
-                    vec![leg(xt, ys, zu)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, ys, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(x0, y0, zc)?,
+                        leg(x0, y0, zu)?,
+                        leg(x1, y1, zc)?,
+                        leg(x1, x1, zc)?,
+                    ],
+                    vec![
+                        leg(x0, y0, zc)?,
+                        leg(x0, y0, zc)?,
+                        leg(x1, y1, zc)?,
+                        leg(x1, x1, zc)?,
+                    ],
+                    vec![
+                        leg(x0, y0, zu)?,
+                        leg(x0, y0, zc)?,
+                        leg(x1, y1, zc)?,
+                        leg(x1, x1, zc)?,
+                    ],
+                    vec![
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
                 ])
             })
         })
@@ -395,20 +597,65 @@ impl MoveList {
         }
         let (xt, ys, zt, xs, yt, zp) = (X_TURN, Y_START, Z_TURN, X_START, Y_TURN, Z_PUSH);
         push_up.extend([
-            vec![leg(xt, ys, zt)?, leg(xt, ys, zt)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
-            vec![leg(xt, ys, zp)?, leg(xt, ys, zp)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
-            vec![leg(xt, ys, zt)?, leg(xt, ys, zt)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
-            vec![leg(xt, ys, zp)?, leg(xt, ys, zp)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
-            vec![leg(xt, ys, zt)?, leg(xt, ys, zt)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
-            vec![leg(xt, ys, zp)?, leg(xt, ys, zp)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
-            vec![leg(xt, ys, zt)?, leg(xt, ys, zt)?, leg(xs, yt, zt)?, leg(xs, yt, zt)?],
+            vec![
+                leg(xt, ys, zt)?,
+                leg(xt, ys, zt)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
+            vec![
+                leg(xt, ys, zp)?,
+                leg(xt, ys, zp)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
+            vec![
+                leg(xt, ys, zt)?,
+                leg(xt, ys, zt)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
+            vec![
+                leg(xt, ys, zp)?,
+                leg(xt, ys, zp)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
+            vec![
+                leg(xt, ys, zt)?,
+                leg(xt, ys, zt)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
+            vec![
+                leg(xt, ys, zp)?,
+                leg(xt, ys, zp)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
+            vec![
+                leg(xt, ys, zt)?,
+                leg(xt, ys, zt)?,
+                leg(xs, yt, zt)?,
+                leg(xs, yt, zt)?,
+            ],
         ]);
         let zc = self.z_current;
         let (xd, yd) = (X_DEFAULT, Y_DEFAULT);
         if self.stand_position.py_eq(Int(0)) {
-            push_up.push(vec![leg(xd, yd, zc)?, leg(xt, ys, zc)?, leg(xt, ys, zc)?, leg(xd, yd, zc)?]);
+            push_up.push(vec![
+                leg(xd, yd, zc)?,
+                leg(xt, ys, zc)?,
+                leg(xt, ys, zc)?,
+                leg(xd, yd, zc)?,
+            ]);
         } else {
-            push_up.push(vec![leg(xt, ys, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xt, ys, zc)?]);
+            push_up.push(vec![
+                leg(xt, ys, zc)?,
+                leg(xd, yd, zc)?,
+                leg(xd, yd, zc)?,
+                leg(xt, ys, zc)?,
+            ]);
         }
         Ok(push_up)
     }
@@ -417,18 +664,64 @@ impl MoveList {
         self.check_stand(|s| {
             s.normal_action(0, |s| {
                 let zc = s.z_current;
-                let (xd, xt, xs, yd, ys, yw, zu, zw) =
-                    (X_DEFAULT, X_TURN, X_START, Y_DEFAULT, Y_START, Y_WAVE, Z_UP, Z_WAVE);
+                let (xd, xt, xs, yd, ys, yw, zu, zw) = (
+                    X_DEFAULT, X_TURN, X_START, Y_DEFAULT, Y_START, Y_WAVE, Z_UP, Z_WAVE,
+                );
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xt, ys, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xs, yw, zw)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xs, yw, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xs, yw, zw)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xs, yw, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xs, yw, zw)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xs, yw, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xt, ys, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xs, yw, zw)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xs, yw, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xs, yw, zw)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xs, yw, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xs, yw, zw)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xs, yw, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
                 ])
             })
         })
@@ -444,7 +737,12 @@ impl MoveList {
                 let temp_x3 = [li[4], li[5], zc];
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xt, ys, zu)?, leg(xd, yd, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                    ],
                     vec![temp_x1, temp_x2, leg(xt, ys, zu)?, temp_x3],
                 ])
             })
@@ -461,7 +759,12 @@ impl MoveList {
                 let temp_x3 = [li[4], li[5], zc];
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xt, ys, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
                     vec![temp_x3, leg(xt, ys, zu)?, temp_x2, temp_x1],
                 ])
             })
@@ -475,12 +778,42 @@ impl MoveList {
                 let zc = s.z_current;
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xd, ys, zc)?, leg(xt, ys, zu)?, leg(xd, yd, zc)?],
-                    vec![leg(x1, y1, zc)?, leg(x2, y2, zc)?, leg(xt, ys, zu)?, leg(x3, y3, zc)?],
-                    vec![leg(x1, y1, zc)?, leg(x2, y2, zc)?, leg(xd, yd, zc)?, leg(x3, y3, zc)?],
-                    vec![leg(x1, y1, zc)?, leg(x2, y2, zc)?, leg(xd, yd, zc)?, leg(x3, y3, zu)?],
-                    vec![leg(x1, y1, zc)?, leg(x2, y2, zc)?, leg(xt, yd, zc)?, leg(xt, ys, zu)?],
-                    vec![leg(x1, y1, zc)?, leg(x2, y2, zc)?, leg(xt, yd, zc)?, leg(xd, ys, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(x3, y3, zc)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(x3, y3, zc)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(x3, y3, zu)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(xt, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                    ],
+                    vec![
+                        leg(x1, y1, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(xt, yd, zc)?,
+                        leg(xd, ys, zc)?,
+                    ],
                 ])
             })
         })
@@ -493,12 +826,42 @@ impl MoveList {
                 let zc = s.z_current;
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
                 Ok(vec![
-                    vec![leg(xd, yd, zc)?, leg(xt, ys, zu)?, leg(xd, ys, zc)?, leg(xd, yd, zc)?],
-                    vec![leg(x3, y3, zc)?, leg(xt, ys, zu)?, leg(x2, y2, zc)?, leg(x1, y1, zc)?],
-                    vec![leg(x3, y3, zc)?, leg(xd, yd, zc)?, leg(x2, y2, zc)?, leg(x1, y1, zc)?],
-                    vec![leg(x3, y3, zu)?, leg(xd, yd, zc)?, leg(x2, y2, zc)?, leg(x1, y1, zc)?],
-                    vec![leg(xt, ys, zu)?, leg(xd, yd, zc)?, leg(x2, y2, zc)?, leg(x1, y1, zc)?],
-                    vec![leg(xd, ys, zc)?, leg(xd, yd, zc)?, leg(x2, y2, zc)?, leg(x1, y1, zc)?],
+                    vec![
+                        leg(xd, yd, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                    ],
+                    vec![
+                        leg(x3, y3, zc)?,
+                        leg(xt, ys, zu)?,
+                        leg(x2, y2, zc)?,
+                        leg(x1, y1, zc)?,
+                    ],
+                    vec![
+                        leg(x3, y3, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(x1, y1, zc)?,
+                    ],
+                    vec![
+                        leg(x3, y3, zu)?,
+                        leg(xd, yd, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(x1, y1, zc)?,
+                    ],
+                    vec![
+                        leg(xt, ys, zu)?,
+                        leg(xd, yd, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(x1, y1, zc)?,
+                    ],
+                    vec![
+                        leg(xd, ys, zc)?,
+                        leg(xd, yd, zc)?,
+                        leg(x2, y2, zc)?,
+                        leg(x1, y1, zc)?,
+                    ],
                 ])
             })
         })
@@ -507,7 +870,8 @@ impl MoveList {
     pub fn look_up(&mut self) -> PyResult<Vec<Frame>> {
         self.check_stand(|s| {
             s.normal_action(0, |_| {
-                let (xd, xt, yd, ys, zd, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_DEFAULT, Z_UP);
+                let (xd, xt, yd, ys, zd, zu) =
+                    (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_DEFAULT, Z_UP);
                 Ok(vec![vec![
                     leg(xd, yd, zd)?,
                     leg(xd, ys, zd)?,
@@ -613,7 +977,12 @@ impl MoveList {
         }
         let zc = self.z_current;
         let (xd, yd) = (X_DEFAULT, Y_DEFAULT);
-        dance.push(vec![leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?, leg(xd, yd, zc)?]);
+        dance.push(vec![
+            leg(xd, yd, zc)?,
+            leg(xd, yd, zc)?,
+            leg(xd, yd, zc)?,
+            leg(xd, yd, zc)?,
+        ]);
         for i in (0..360).step_by(5) {
             let (s, c) = self.circle(i)?;
             dance.push(self.move_body_absolute(s, c, Int(0))?);

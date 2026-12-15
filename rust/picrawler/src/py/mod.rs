@@ -11,4 +11,6 @@ pub mod num;
 pub mod text;
 
 pub use err::{PyErr, PyExc, PyResult};
-pub use num::{list_get, list_set, n, py_index, py_max, py_max2, py_min, py_min2, Float, Int, Num, N};
+pub use num::{
+    list_get, list_set, n, py_index, py_max, py_max2, py_min, py_min2, Float, Int, Num, N,
+};

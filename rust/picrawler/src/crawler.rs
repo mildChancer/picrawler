@@ -90,7 +90,10 @@ pub fn default_offset_file() -> PyResult<String> {
             None => return Ok("~/.config/.picrawler.config".to_string()),
         },
     };
-    Ok(format!("{}/.config/.picrawler.config", home.trim_end_matches('/')))
+    Ok(format!(
+        "{}/.config/.picrawler.config",
+        home.trim_end_matches('/')
+    ))
 }
 
 /// The current user's home directory from the password database.
@@ -101,7 +104,13 @@ fn passwd_home() -> PyResult<Option<String>> {
     unsafe {
         let mut pwd: libc::passwd = std::mem::zeroed();
         let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result);
+        let rc = libc::getpwuid_r(
+            libc::getuid(),
+            &mut pwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        );
         if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
             return Ok(None);
         }
@@ -142,7 +151,10 @@ impl Picrawler {
         let stand = move_list.get("stand")?;
         let sit = move_list.get("sit")?;
         let step_list = vec![
-            ("stand".to_string(), stand.iter().map(|f| cells(f)).collect()),
+            (
+                "stand".to_string(),
+                stand.iter().map(|f| cells(f)).collect(),
+            ),
             ("sit".to_string(), sit.iter().map(|f| cells(f)).collect()),
         ];
         robot.direction = DIRECTION.iter().map(|&d| Int(d as i128)).collect();
@@ -311,9 +323,15 @@ impl Picrawler {
 
     /// `Picrawler.add_action(name, action_list)`.
     pub fn add_action(&mut self, action_name: &str, action_list: Option<Vec<StepArg>>) {
-        match self.move_list_add.iter_mut().find(|(k, _)| k == action_name) {
+        match self
+            .move_list_add
+            .iter_mut()
+            .find(|(k, _)| k == action_name)
+        {
             Some(slot) => slot.1 = action_list,
-            None => self.move_list_add.push((action_name.to_string(), action_list)),
+            None => self
+                .move_list_add
+                .push((action_name.to_string(), action_list)),
         }
     }
 
@@ -378,7 +396,12 @@ impl Picrawler {
     /// `Picrawler.do_single_leg(leg, coodinate, speed)`: replace one leg of
     /// the current pose and step. The default coordinate is the shared
     /// mutable default list (PLAN.md Q7).
-    pub fn do_single_leg(&mut self, leg: i64, coordinate: Option<LegCell>, speed: Num) -> PyResult<()> {
+    pub fn do_single_leg(
+        &mut self,
+        leg: i64,
+        coordinate: Option<LegCell>,
+        speed: Num,
+    ) -> PyResult<()> {
         let coordinate = coordinate.unwrap_or_else(default_do_single_leg);
         let mut target_coord = self.current_step_all_leg_value();
         list_set(&mut target_coord, leg, coordinate)?;
@@ -411,7 +434,8 @@ impl Picrawler {
 
     /// `Robot.servo_move(targets, speed, bpm)`.
     pub fn servo_move(&mut self, targets: &[Num], speed: Num, bpm: Option<Num>) -> PyResult<()> {
-        self.robot.servo_move(&mut *self.platform, targets, speed, bpm)
+        self.robot
+            .servo_move(&mut *self.platform, targets, speed, bpm)
     }
 
     /// `Robot.servo_write_all(angles)`.

@@ -86,7 +86,13 @@ fn err_value(e: &PyErr, norm: &dyn Fn(&str) -> String) -> Value {
 fn enc_event(e: &Event, norm: &dyn Fn(&str) -> String) -> Value {
     match e {
         Event::Open { bus, h, fail } => json!({"ev": "open", "bus": bus, "h": h, "fail": fail}),
-        Event::WriteWord { h, addr, reg, value, fail } => json!({
+        Event::WriteWord {
+            h,
+            addr,
+            reg,
+            value,
+            fail,
+        } => json!({
             "ev": "w16", "h": h, "addr": addr, "reg": reg, "val": enc_int(*value), "fail": fail
         }),
         Event::Which { cmd, found } => json!({"ev": "which", "cmd": norm(cmd), "found": found}),
@@ -103,7 +109,11 @@ fn enc_event(e: &Event, norm: &dyn Fn(&str) -> String) -> Value {
 pub fn summarize(events: &[Value]) -> Value {
     let mut h = Sha256::new();
     for e in events {
-        h.update(serde_json::to_string(e).expect("event serializes").as_bytes());
+        h.update(
+            serde_json::to_string(e)
+                .expect("event serializes")
+                .as_bytes(),
+        );
         h.update(b"\n");
     }
     let sha: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
@@ -152,11 +162,15 @@ fn b(v: &Value, k: &str) -> bool {
 }
 
 fn arr<'a>(v: &'a Value, what: &str) -> &'a Vec<Value> {
-    v.as_array().unwrap_or_else(|| panic!("{} must be a list: {}", what, v))
+    v.as_array()
+        .unwrap_or_else(|| panic!("{} must be a list: {}", what, v))
 }
 
 fn num_arg(v: &Value, k: &str) -> PyResult<Num> {
-    dec_num(v.get(k).unwrap_or_else(|| panic!("missing number {:?} in {}", k, v)))
+    dec_num(
+        v.get(k)
+            .unwrap_or_else(|| panic!("missing number {:?} in {}", k, v)),
+    )
 }
 
 fn opt_num_arg(v: &Value, k: &str) -> PyResult<Option<Num>> {
@@ -190,7 +204,10 @@ fn config_from(v: Option<&Value>) -> SimConfig {
             .iter()
             .map(|p| {
                 let p = arr(p, "pair");
-                (p[0].as_str().expect("str").to_string(), p[1].as_str().expect("str").to_string())
+                (
+                    p[0].as_str().expect("str").to_string(),
+                    p[1].as_str().expect("str").to_string(),
+                )
             })
             .collect();
     }
@@ -201,8 +218,13 @@ fn config_from(v: Option<&Value>) -> SimConfig {
             .collect();
     }
     let set = |x: Option<&Value>| -> BTreeSet<u64> {
-        x.map(|x| arr(x, "set").iter().map(|n| n.as_u64().expect("index")).collect())
-            .unwrap_or_default()
+        x.map(|x| {
+            arr(x, "set")
+                .iter()
+                .map(|n| n.as_u64().expect("index"))
+                .collect()
+        })
+        .unwrap_or_default()
     };
     c.fail_opens = set(v.get("fail_opens"));
     c.fail_writes = set(v.get("fail_writes"));
@@ -251,16 +273,29 @@ fn setup_files(tmp: &str, files: Option<&Value>) {
 
 fn files_snapshot(root: &str) -> Value {
     fn walk(root: &str, rel: &str, out: &mut Vec<Value>) {
-        let dir = if rel.is_empty() { root.to_string() } else { format!("{}/{}", root, rel) };
+        let dir = if rel.is_empty() {
+            root.to_string()
+        } else {
+            format!("{}/{}", root, rel)
+        };
         let mut names: Vec<String> = match fs::read_dir(&dir) {
             Ok(rd) => rd
-                .map(|e| e.expect("dir entry").file_name().into_string().expect("utf-8 name"))
+                .map(|e| {
+                    e.expect("dir entry")
+                        .file_name()
+                        .into_string()
+                        .expect("utf-8 name")
+                })
                 .collect(),
             Err(_) => return,
         };
         names.sort();
         for name in names {
-            let relp = if rel.is_empty() { name.clone() } else { format!("{}/{}", rel, name) };
+            let relp = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{}/{}", rel, name)
+            };
             let full = format!("{}/{}", root, relp);
             let md = fs::symlink_metadata(&full).expect("lstat");
             let mode = md.permissions().mode() & 0o7777;
@@ -275,7 +310,9 @@ fn files_snapshot(root: &str) -> Value {
                 let data = fs::read(&full).expect("read");
                 let content = match String::from_utf8(data) {
                     Ok(t) => json!({"text": t}),
-                    Err(e) => json!({"hex": e.into_bytes().iter().map(|b| format!("{:02x}", b)).collect::<String>()}),
+                    Err(e) => {
+                        json!({"hex": e.into_bytes().iter().map(|b| format!("{:02x}", b)).collect::<String>()})
+                    }
                 };
                 out.push(json!({"path": relp, "type": "file", "mode": mode, "data": content}));
             }
@@ -301,14 +338,21 @@ impl Ctx {
             .ok_or_else(|| PyErr::new(PyExc::NameError, "no robot (harness)"))
     }
 
+    /// `self.vars[name]` (KeyError when a bind did not happen).
+    fn var(&self, name: &str) -> PyResult<&Var> {
+        self.vars
+            .get(name)
+            .ok_or_else(|| PyErr::new(PyExc::KeyError, format!("'{}'", name)))
+    }
+
     fn leg_expr(&self, v: &Value) -> PyResult<LegCell> {
         if v.is_array() {
             return Ok(LegCell::new(leg_lit(v)?));
         }
         let name = s(v, "var");
-        match (self.vars.get(name), v.get("idx").and_then(Value::as_i64)) {
-            (Some(Var::Leg(l)), None) => Ok(l.clone()),
-            (Some(Var::Frame(f)), Some(k)) => py::list_get(f, k),
+        match (self.var(name)?, v.get("idx").and_then(Value::as_i64)) {
+            (Var::Leg(l), None) => Ok(l.clone()),
+            (Var::Frame(f), Some(k)) => py::list_get(f, k),
             _ => panic!("bad leg reference {}", v),
         }
     }
@@ -317,8 +361,8 @@ impl Ctx {
         if let Some(a) = v.as_array() {
             return a.iter().map(|l| self.leg_expr(l)).collect();
         }
-        match self.vars.get(s(v, "var")) {
-            Some(Var::Frame(f)) => Ok(f.clone()),
+        match self.var(s(v, "var"))? {
+            Var::Frame(f) => Ok(f.clone()),
             _ => panic!("bad frame reference {}", v),
         }
     }
@@ -364,7 +408,10 @@ impl Ctx {
         if let Some(r) = &self.robot {
             out.insert("current_coord".into(), enc_frame(&r.current_coord));
             out.insert("coord_temp".into(), enc_frame(&r.coord_temp));
-            out.insert("stand_position".into(), enc_num(Int(r.stand_position as i128)));
+            out.insert(
+                "stand_position".into(),
+                enc_num(Int(r.stand_position as i128)),
+            );
             let ml = &r.move_list;
             out.insert(
                 "move_list".into(),
@@ -393,14 +440,22 @@ impl Ctx {
                         .iter()
                         .map(|(k, items)| match items {
                             None => json!([k, null]),
-                            Some(items) => json!([k, items.iter().map(enc_step_item).collect::<Vec<_>>()]),
+                            Some(items) => {
+                                json!([k, items.iter().map(enc_step_item).collect::<Vec<_>>()])
+                            }
                         })
                         .collect(),
                 ),
             );
             let rb = &r.robot;
-            out.insert("servo_positions".into(), enc_nums(&rb.servo_positions.get()));
-            out.insert("calibrate_position".into(), enc_nums(&rb.calibrate_position.get()));
+            out.insert(
+                "servo_positions".into(),
+                enc_nums(&rb.servo_positions.get()),
+            );
+            out.insert(
+                "calibrate_position".into(),
+                enc_nums(&rb.calibrate_position.get()),
+            );
             out.insert("offset".into(), enc_nums(&rb.offset));
             out.insert("direction".into(), enc_nums(&rb.direction));
             out.insert("origin_positions".into(), enc_nums(&rb.origin_positions));
@@ -410,7 +465,12 @@ impl Ctx {
                     rb.servo_list
                         .iter()
                         .map(|sv| {
-                            json!([sv.pwm.channel, sv.pwm.i2c.address, sv.pwm.timer_index, sv.pwm.i2c.handle])
+                            json!([
+                                sv.pwm.channel,
+                                sv.pwm.i2c.address,
+                                sv.pwm.timer_index,
+                                sv.pwm.i2c.handle
+                            ])
                         })
                         .collect(),
                 ),
@@ -481,7 +541,10 @@ impl Ctx {
             "new" => {
                 let pin_list = match op.get("pin_list") {
                     None | Some(Value::Null) => PIN_LIST.to_vec(),
-                    Some(p) => arr(p, "pin_list").iter().map(|x| x.as_i64().expect("pin")).collect(),
+                    Some(p) => arr(p, "pin_list")
+                        .iter()
+                        .map(|x| x.as_i64().expect("pin"))
+                        .collect(),
                 };
                 let init_angles = match op.get("init_angles") {
                     None | Some(Value::Null) => None,
@@ -491,7 +554,11 @@ impl Ctx {
                 self.robot = None;
                 let r = Picrawler::new(
                     Box::new(self.sim.clone()),
-                    Options { pin_list, init_angles, offset_file },
+                    Options {
+                        pin_list,
+                        init_angles,
+                        offset_file,
+                    },
                 )?;
                 self.robot = Some(r);
                 Ok(Value::Null)
@@ -510,10 +577,15 @@ impl Ctx {
             }
             "setitem" => {
                 let t = &op["target"];
-                if let Some(Var::Nums(l)) = t.get("var").and_then(Value::as_str).and_then(|v| self.vars.get(v)) {
+                if let Some(Var::Nums(l)) = t
+                    .get("var")
+                    .and_then(Value::as_str)
+                    .and_then(|v| self.vars.get(v))
+                {
                     l.set_item(i(op, "i"), num_arg(op, "value")?)?;
                 } else {
-                    self.leg_expr(t)?.set_item(i(op, "i"), num_arg(op, "value")?)?;
+                    self.leg_expr(t)?
+                        .set_item(i(op, "i"), num_arg(op, "value")?)?;
                 }
                 Ok(Value::Null)
             }
@@ -558,11 +630,21 @@ impl Ctx {
                 Ok(Value::Null)
             }
             "filedb_get" => {
-                let db = self.db.as_ref().expect("filedb_new first");
+                let Some(db) = self.db.as_ref() else {
+                    return Err(PyErr::new(
+                        PyExc::AttributeError,
+                        "'NoneType' object has no attribute 'get'",
+                    ));
+                };
                 Ok(json!(db.get(s(op, "name"), s(op, "default"))?))
             }
             "filedb_set" => {
-                let db = self.db.as_ref().expect("filedb_new first");
+                let Some(db) = self.db.as_ref() else {
+                    return Err(PyErr::new(
+                        PyExc::AttributeError,
+                        "'NoneType' object has no attribute 'set'",
+                    ));
+                };
                 db.set(s(op, "name"), s(op, "value"))?;
                 Ok(Value::Null)
             }
@@ -587,8 +669,10 @@ impl Ctx {
                 Ok(Value::Null)
             }
             "set_angle" => {
-                let angles: Vec<[Num; 3]> =
-                    arr(&op["angles"], "angles").iter().map(leg_lit).collect::<PyResult<_>>()?;
+                let angles: Vec<[Num; 3]> = arr(&op["angles"], "angles")
+                    .iter()
+                    .map(leg_lit)
+                    .collect::<PyResult<_>>()?;
                 let speed = num_arg(op, "speed")?;
                 let israise = b(op, "israise");
                 let out = self.robot()?.set_angle(&angles, speed, israise)?;
@@ -645,7 +729,10 @@ impl Ctx {
                 let items = match op.get("actions") {
                     None | Some(Value::Null) => None,
                     Some(a) => Some(
-                        arr(a, "actions").iter().map(|x| self.step_item(x)).collect::<PyResult<Vec<_>>>()?,
+                        arr(a, "actions")
+                            .iter()
+                            .map(|x| self.step_item(x))
+                            .collect::<PyResult<Vec<_>>>()?,
                     ),
                 };
                 self.robot()?.add_action(s(op, "name"), items);
@@ -687,20 +774,32 @@ impl Ctx {
                 Ok(Value::Null)
             }
             "reset" => {
+                self.robot()?;
                 let list = match op.get("list") {
                     None | Some(Value::Null) => None,
                     Some(v) if v.is_array() => Some(SharedList::new(nums_lit(v)?)),
-                    Some(v) => match self.vars.get(s(v, "var")) {
-                        Some(Var::Nums(l)) => Some(l.clone()),
+                    Some(v) => match self.var(s(v, "var"))? {
+                        Var::Nums(l) => Some(l.clone()),
                         _ => panic!("bad nums reference {}", v),
                     },
                 };
                 self.robot()?.reset(list)?;
                 Ok(Value::Null)
             }
+            "ml_state" => {
+                let ml = &self.robot()?.move_list;
+                Ok(json!({
+                    "z_current": enc_num(ml.z_current),
+                    "stand_position": enc_num(ml.stand_position),
+                    "ready_state": enc_num(ml.ready_state),
+                    "angle": enc_num(ml.angle),
+                }))
+            }
             "move_list_get" => {
                 let frames = self.robot()?.move_list.get(s(op, "name"))?;
-                Ok(Value::Array(frames.iter().map(|f| enc_frame_vals(f)).collect()))
+                Ok(Value::Array(
+                    frames.iter().map(|f| enc_frame_vals(f)).collect(),
+                ))
             }
             "move_list_call" => {
                 let ml = &mut self.robot()?.move_list;
@@ -710,11 +809,15 @@ impl Ctx {
                 };
                 match s(op, "fn") {
                     "turn_angle_coord" => Ok(enc_nums(&ml.turn_angle_coord(args[0])?)),
-                    "rotate_body_absolute_x" => Ok(enc_frame_vals(&ml.rotate_body_absolute_x(args[0])?)),
-                    "rotate_body_absolute_y" => Ok(enc_frame_vals(&ml.rotate_body_absolute_y(args[0])?)),
-                    "move_body_absolute" => {
-                        Ok(enc_frame_vals(&ml.move_body_absolute(args[0], args[1], args[2])?))
+                    "rotate_body_absolute_x" => {
+                        Ok(enc_frame_vals(&ml.rotate_body_absolute_x(args[0])?))
                     }
+                    "rotate_body_absolute_y" => {
+                        Ok(enc_frame_vals(&ml.rotate_body_absolute_y(args[0])?))
+                    }
+                    "move_body_absolute" => Ok(enc_frame_vals(
+                        &ml.move_body_absolute(args[0], args[1], args[2])?,
+                    )),
                     "to_rad" => Ok(enc_num(ml.to_rad(args[0])?)),
                     "is_sit" => Ok(json!(ml.is_sit())),
                     "is_stand" => Ok(json!(ml.is_stand())),
@@ -753,7 +856,14 @@ fn py_op(ctx: &mut Ctx, op: &Value) -> PyResult<Value> {
         "abs" => enc_num(a(0)?.abs()?),
         "cmp" => {
             let (x, y) = (a(0)?, a(1)?);
-            json!([x.py_eq(y), x.py_ne(y), x.py_lt(y), x.py_le(y), x.py_gt(y), x.py_ge(y)])
+            json!([
+                x.py_eq(y),
+                x.py_ne(y),
+                x.py_lt(y),
+                x.py_le(y),
+                x.py_gt(y),
+                x.py_ge(y)
+            ])
         }
         "min2" => enc_num(py::py_min2(a(0)?, a(1)?)),
         "max2" => enc_num(py::py_max2(a(0)?, a(1)?)),
@@ -764,7 +874,9 @@ fn py_op(ctx: &mut Ctx, op: &Value) -> PyResult<Value> {
         "round0" => enc_num(Int(a(0)?.round0()?)),
         "round_nd" => {
             let nd = a(1)?;
-            let Int(nd) = nd else { panic!("ndigits must be an int") };
+            let Int(nd) = nd else {
+                panic!("ndigits must be an int")
+            };
             let nd = i64::try_from(nd).map_err(|_| PyErr::unsupported("ndigits beyond i64"))?;
             enc_num(a(0)?.round_nd(nd)?)
         }
@@ -786,7 +898,11 @@ fn py_op(ctx: &mut Ctx, op: &Value) -> PyResult<Value> {
         "strip" => json!(text::strip(&st(0))),
         "readlines" => json!(text::readlines_universal(&st(0))),
         "scan" => {
-            let i2c = I2c { bus: 1, handle: 0, address: 0 };
+            let i2c = I2c {
+                bus: 1,
+                handle: 0,
+                address: 0,
+            };
             let mut sim = ctx.sim.clone();
             json!(i2c.scan(&mut sim)?)
         }
@@ -813,7 +929,11 @@ pub fn run_scenario(sc: &Value, tmp: &str) -> Value {
         let r = ctx.op(op);
         let events: Vec<Value> = {
             let norm = ctx.norm();
-            ctx.sim.take_events().iter().map(|e| enc_event(e, &norm)).collect()
+            ctx.sim
+                .take_events()
+                .iter()
+                .map(|e| enc_event(e, &norm))
+                .collect()
         };
         let r = match r {
             Ok(v) => json!({ "ok": v }),

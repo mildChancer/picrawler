@@ -11,9 +11,17 @@ pub fn float_repr(x: f64) -> String {
     if x.is_infinite() {
         return if x > 0.0 { "inf" } else { "-inf" }.to_string();
     }
-    // Rust's `{:e}` gives the shortest digits that round-trip, like
-    // _Py_dg_dtoa mode 0: "d[.ddd]e<exp>".
-    let s = format!("{:e}", x);
+    // _Py_dg_dtoa mode 0: the fewest digits that round-trip, the last one
+    // correctly rounded (ties to even). Rust's `{:e}` gives the fewest
+    // digits but may round a tie the other way, so it only supplies the
+    // digit count; `{:.*e}` is exact and rounds ties to even, and the
+    // closest string of that length round-trips whenever any does.
+    let shortest = format!("{:e}", x);
+    let n = shortest
+        .split_once('e')
+        .map(|(m, _)| m.chars().filter(|c| c.is_ascii_digit()).count())
+        .expect("LowerExp output has an exponent");
+    let s = format!("{:.*e}", n - 1, x);
     let (mant, exp) = s.split_once('e').expect("LowerExp output has an exponent");
     let exp: i32 = exp.parse().expect("LowerExp exponent is an integer");
     let (neg, mant) = match mant.strip_prefix('-') {
@@ -78,6 +86,8 @@ mod tests {
     #[test]
     fn reprs() {
         let cases: &[(f64, &str)] = &[
+            // exactly -1911547784184383.25: a tie at 17 digits, rounded to even
+            (f64::from_bits(0xc31b_2a2b_9a97_08fd), "-1911547784184383.2"),
             (0.0, "0.0"),
             (-0.0, "-0.0"),
             (1.0, "1.0"),
@@ -99,6 +109,9 @@ mod tests {
         for &(x, want) in cases {
             assert_eq!(float_repr(x), want, "repr({:e})", x);
         }
-        assert_eq!(list_repr(&[Int(0), Float(20.0), Int(-20)]), "[0, 20.0, -20]");
+        assert_eq!(
+            list_repr(&[Int(0), Float(20.0), Int(-20)]),
+            "[0, 20.0, -20]"
+        );
     }
 }

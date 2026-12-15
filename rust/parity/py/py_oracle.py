@@ -607,6 +607,10 @@ class Ctx:
             else:
                 self.r().reset(self.vars[lst['var']])
             return None
+        if m == 'ml_state':
+            ml = self.r().move_list
+            return {k: enc_num(getattr(ml, k))
+                    for k in ('z_current', 'stand_position', 'ready_state', 'angle')}
         if m == 'move_list_get':
             return enc_value(self.r().move_list[op['name']])
         if m == 'move_list_call':
@@ -728,7 +732,14 @@ def run_scenario(sc, tmp):
     return {'name': sc['name'], 'results': results}
 
 
+def quiet_unraisable(unraisable):
+    # robot_hat's I2C.__del__ fails on servos whose __init__ failed before
+    # opening the bus ("Exception ignored in ..."); that is noise, not output.
+    pass
+
+
 def run_scenarios(scenarios, tmp):
+    sys.unraisablehook = quiet_unraisable
     os.umask(UMASK)
     install_fakes()
     return [run_scenario(sc, tmp) for sc in scenarios]

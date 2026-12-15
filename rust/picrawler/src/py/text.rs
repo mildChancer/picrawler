@@ -162,7 +162,14 @@ fn parse_inf_or_nan(b: &[u8]) -> Option<(f64, usize)> {
         if eq_ignore_case(b, i, b"inity") {
             i += 5;
         }
-        Some((if negate { f64::NEG_INFINITY } else { f64::INFINITY }, i))
+        Some((
+            if negate {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            i,
+        ))
     } else if eq_ignore_case(b, i, b"nan") {
         i += 3;
         Some((if negate { -f64::NAN } else { f64::NAN }, i))
@@ -379,12 +386,18 @@ mod tests {
     fn reprs() {
         assert_eq!(repr_str("a'b").unwrap(), "\"a'b\"");
         assert_eq!(repr_str("a'\"b").unwrap(), "'a\\'\"b'");
-        assert_eq!(repr_str("\t\x01\u{a0}\u{3000}").unwrap(), "'\\t\\x01\\xa0\\u3000'");
+        assert_eq!(
+            repr_str("\t\x01\u{a0}\u{3000}").unwrap(),
+            "'\\t\\x01\\xa0\\u3000'"
+        );
     }
 
     #[test]
     fn universal_newlines() {
-        assert_eq!(readlines_universal("a\r\nb\rc\nd"), vec!["a\n", "b\n", "c\n", "d"]);
+        assert_eq!(
+            readlines_universal("a\r\nb\rc\nd"),
+            vec!["a\n", "b\n", "c\n", "d"]
+        );
         assert_eq!(readlines_universal(""), Vec::<String>::new());
     }
 }

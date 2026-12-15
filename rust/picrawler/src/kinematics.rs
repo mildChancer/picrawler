@@ -52,11 +52,7 @@ pub fn coord2polar(coord: [Num; 3], coord_temp: &mut Vec<LegCell>) -> PyResult<[
     let beta = (beta / PI * 180 - 90).get()?;
     let gamma = (-(gamma / PI * 180 - 45)).get()?;
 
-    Ok([
-        alpha.round_nd(4)?,
-        beta.round_nd(4)?,
-        gamma.round_nd(4)?,
-    ])
+    Ok([alpha.round_nd(4)?, beta.round_nd(4)?, gamma.round_nd(4)?])
 }
 
 /// `Picrawler.polar2coord(angles)`: servo angles back to a leg-tip
@@ -64,10 +60,9 @@ pub fn coord2polar(coord: [Num; 3], coord_temp: &mut Vec<LegCell>) -> PyResult<[
 pub fn polar2coord(angles: [Num; 3]) -> PyResult<[Num; 3]> {
     let [alpha, beta, gamma] = angles;
 
-    let l1 =
-        sqrt(n(A).pow2() + n(B).pow2() - n(2) * A * B * cos((90 + alpha) / 180 * PI)).get()?;
-    let angle = (acos((n(A).pow2() + n(l1).pow2() - n(B).pow2()) / (n(2) * A * l1)) * 180 / PI)
-        .get()?;
+    let l1 = sqrt(n(A).pow2() + n(B).pow2() - n(2) * A * B * cos((90 + alpha) / 180 * PI)).get()?;
+    let angle =
+        (acos((n(A).pow2() + n(l1).pow2() - n(B).pow2()) / (n(2) * A * l1)) * 180 / PI).get()?;
     let angle = (90 - beta - angle).get()?;
     let l = (l1 * cos(angle * PI / 180) + C).get()?;
 
