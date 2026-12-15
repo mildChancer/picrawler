@@ -305,11 +305,11 @@ def test_ollama_server_down_is_clear_and_does_not_fall_back(server):
     llm.url = f"http://127.0.0.1:{port}/api/chat"
     llm.server = f"http://127.0.0.1:{port}"
     llm.set_instructions("Be a spider.")
-    with pytest.raises(ai.AISetupError, match="Can't reach the local AI server.*no automatic fallback"):
+    with pytest.raises(ai.AISetupError, match="nothing accepts connections on port.*no automatic fallback"):
         llm.prompt("hi", stream=True)
     # The failed message isn't left in the history.
     assert llm.messages == [{"role": "system", "content": "Be a spider."}]
-    with pytest.raises(ai.AISetupError, match="Can't reach"):
+    with pytest.raises(ai.AISetupError, match="nothing accepts connections"):
         llm.check()
 
 
@@ -505,3 +505,142 @@ def test_claude_without_key(server):
         collect(llm.prompt("hi", stream=True))
     assert llm.messages == []
     assert server.requests == []
+
+
+# ── remote connection checks ─────────────────────────────────────────────
+
+
+def lemonade_settings(server, **extra):
+    # Lemonade serves an OpenAI-style API under /v1.
+    return {"AI_PROVIDER": "openai_compatible", "LOCAL_BASE_URL": f"{server.url}/v1",
+            "LOCAL_MODEL": "Qwen3-4B-GGUF", **extra}
+
+
+def lemonade_routes(server, models=("Qwen3-4B-GGUF",), reply=("ready",)):
+    server.routes[("GET", "/v1/models")] = (200, "application/json", json.dumps(
+        {"object": "list", "data": [{"id": m, "object": "model"} for m in models]}))
+    server.routes[("POST", "/v1/chat/completions")] = (200, "text/event-stream", openai_stream(*reply))
+
+
+def test_diagnose_all_ok(server):
+    lemonade_routes(server)
+    steps = list(ai.diagnose(lemonade_settings(server)))
+    assert [s[1] for s in steps] == ["Settings", "Find the AI computer", "Connect", "Server and model", "Test reply"]
+    assert all(ok for ok, _, _ in steps), steps
+    assert "'ready'" in steps[-1][2]
+    assert server.posts()[0]["body"]["messages"] == [{"role": "user", "content": "Reply with only the word: ready"}]
+
+
+def test_diagnose_no_chat(server):
+    lemonade_routes(server)
+    steps = list(ai.diagnose(lemonade_settings(server), chat=False))
+    assert steps[-1][1] == "Server and model" and steps[-1][0]
+    assert server.posts() == []
+
+
+def test_diagnose_unknown_name():
+    steps = list(ai.diagnose({"AI_PROVIDER": "openai_compatible",
+                              "LOCAL_BASE_URL": "http://no-such-pc.invalid:13305/v1"}))
+    ok, step, detail = steps[-1]
+    assert (ok, step) == (False, "Find the AI computer")
+    assert "no-such-pc.invalid" in detail
+
+
+def test_diagnose_nothing_listening():
+    steps = list(ai.diagnose({"AI_PROVIDER": "openai_compatible",
+                              "LOCAL_BASE_URL": f"http://127.0.0.1:{free_port()}/v1"}))
+    ok, step, detail = steps[-1]
+    assert (ok, step) == (False, "Connect")
+    assert "lemonade config set host=0.0.0.0" in detail
+
+
+def test_diagnose_asleep_over_tailscale(monkeypatch):
+    # A Tailscale address whose computer doesn't answer.
+    def fake_getaddrinfo(host, port, *a, **k):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.101.102.103", port))]
+
+    class SilentSocket:
+        def __init__(self, *a):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def settimeout(self, t):
+            self.t = t
+        def connect(self, addr):
+            raise socket.timeout("timed out")
+
+    monkeypatch.setattr(ai.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(ai.socket, "socket", SilentSocket)
+    steps = list(ai.diagnose({"AI_PROVIDER": "openai_compatible",
+                              "LOCAL_BASE_URL": "http://gaming-pc:13305/v1"}))
+    assert steps[1][2].endswith("(a Tailscale address)")
+    ok, step, detail = steps[-1]
+    assert (ok, step) == (False, "Connect")
+    assert "didn't answer within 5 seconds" in detail
+    assert "tailscale status" in detail
+
+
+def test_prompt_fails_fast_when_asleep(server, monkeypatch):
+    lemonade_routes(server)
+    llm = ai.make_llm(lemonade_settings(server))
+
+    def no_answer(host, port, timeout=ai.CONNECT_TIMEOUT):
+        raise ai.AISetupError(f"The AI computer at {host}:{port} didn't answer within {timeout} seconds.")
+
+    monkeypatch.setattr(ai, "_connect", no_answer)
+    with pytest.raises(ai.AISetupError, match="didn't answer.*no automatic fallback"):
+        llm.prompt("hi", stream=True)
+    assert llm.messages == []
+    assert server.posts() == []
+
+
+def test_diagnose_wrong_api_key(server):
+    server.routes[("GET", "/v1/models")] = (401, "application/json", json.dumps({"error": "unauthorized"}))
+    steps = list(ai.diagnose(lemonade_settings(server, LOCAL_API_KEY="wrong")))
+    ok, step, detail = steps[-1]
+    assert (ok, step) == (False, "Server and model")
+    assert "LEMONADE_API_KEY" in detail
+    assert server.requests[-1]["headers"]["authorization"] == "Bearer wrong"
+
+
+def test_diagnose_model_missing_is_warning_then_reply(server, capsys):
+    lemonade_routes(server, models=("Llama-3.2-3B-Instruct-GGUF",))
+    steps = list(ai.diagnose(lemonade_settings(server)))
+    assert all(ok for ok, _, _ in steps)
+    assert "doesn't list a model named 'Qwen3-4B-GGUF'" in capsys.readouterr().err
+
+
+def test_diagnose_empty_reply(server):
+    lemonade_routes(server, reply=())
+    ok, step, detail = list(ai.diagnose(lemonade_settings(server)))[-1]
+    assert (ok, step) == (False, "Test reply")
+
+
+def test_diagnose_claude_skips_paid_reply(server, monkeypatch):
+    calls = []
+
+    class FakeClaude:
+        def check(self):
+            calls.append("check")
+
+        def prompt(self, *a, **k):
+            calls.append("prompt")
+            return iter(["ready"])
+
+    monkeypatch.setattr(ai, "make_llm", lambda settings: FakeClaude())
+    steps = list(ai.diagnose({"AI_PROVIDER": "claude"}))
+    assert [s[1] for s in steps] == ["Settings", "API key and model"]
+    assert calls == ["check"]
+    steps = list(ai.diagnose({"AI_PROVIDER": "claude"}, chat=True))
+    assert steps[-1][:2] == (True, "Test reply")
+    assert calls == ["check", "check", "prompt"]
+
+
+@pytest.mark.parametrize("host, expected", [
+    ("100.64.0.1", True), ("100.127.255.254", True), ("100.128.0.1", False),
+    ("192.168.1.50", False), ("my-pc.tail1234.ts.net", True), ("my-pc", False),
+])
+def test_tailscale_detection(host, expected):
+    assert ai._looks_like_tailscale(host) is expected

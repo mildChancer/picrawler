@@ -83,6 +83,7 @@ Re-exported from `robot_hat.llm`: `OpenAI`, `Ollama`, `Doubao`, `DeepSeek`, `Gem
 - `ollama` (default, `localhost`, `llama3.2:3b`) and `openai_compatible` (LM Studio, llama.cpp, vLLM via `LOCAL_BASE_URL`) wrap SunFounder's LLM classes. The wrappers keep the system instructions when history is trimmed (the base class drops them after `max_messages`; its Ollama class never trims) and drop the `think` field for OpenAI-style servers.
 - `claude` uses the official `anthropic` SDK (optional dependency `picrawler[claude]`), default model `claude-haiku-5-5`, `output_config.effort` from `CLAUDE_EFFORT` (default `low`), no sampling parameters. History holds text only (no thinking blocks), so trimming old turns is safe. Failed or refused turns are rolled back.
 - No automatic fallback: an unreachable local server is an error, never a switch to the paid API.
+- Local providers open a TCP connection (5 s timeout) before each request, so an asleep or offline AI computer fails fast with a reason instead of stalling. `diagnose(settings)` yields each step (name lookup, connect, server and model, test reply) for `examples/23_ai_connection_test.py`.
 
 Tests: `python3 -m pytest tests -q` (fake Ollama, OpenAI-style and Claude servers; needs `sunfounder_voice_assistant` and `anthropic`, no Pi).
 
@@ -108,16 +109,19 @@ sudo python3 examples/14_do_step.py          # Custom step control
 sudo python3 examples/15_stt.py              # Speech-to-text
 sudo python3 examples/16_tts.py              # Text-to-speech
 
-# Voice AI (17-22)
+# Voice AI (17-23)
 sudo python3 examples/17_online_llm_test.py              # Text chat with OpenAI
 sudo python3 examples/18_voice_active_crawler_gpt.py     # OpenAI GPT-4o
 sudo python3 examples/19_voice_active_crawler_doubao.py  # Doubao (Chinese)
 sudo python3 examples/20_voice_active_crawler_ollama.py  # Local Ollama
 sudo python3 examples/21_voice_active_crawler_ai.py      # Local AI or Claude, per ai_settings.py
 sudo python3 examples/22_ai_chat_test.py                 # Text chat to test ai_settings.py
+sudo python3 examples/23_ai_connection_test.py           # Step-by-step check of the AI connection
 ```
 
-Configure API keys in `examples/secret.py` before running examples 17-19. Examples 21-22 read `examples/ai_settings.py` instead.
+`examples/remote_ai_setup.md` walks through running the model on a Windows PC (Lemonade) and reaching it from the Pi over Tailscale.
+
+Configure API keys in `examples/secret.py` before running examples 17-19. Examples 21-23 read `examples/ai_settings.py` instead.
 
 ## Calibration data
 

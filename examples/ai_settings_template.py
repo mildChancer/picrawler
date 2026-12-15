@@ -1,5 +1,5 @@
 # AI settings for the PiCrawler voice examples (21_voice_active_crawler_ai.py,
-# 22_ai_chat_test.py).
+# 22_ai_chat_test.py, 23_ai_connection_test.py).
 #
 # Copy this file to ai_settings.py in the same folder and edit the copy:
 #
@@ -31,10 +31,15 @@ LOCAL_HOST = "localhost"
 LOCAL_MODEL = "llama3.2:3b"
 
 # Only for "openai_compatible": the server's address up to /v1. Common ports:
-# LM Studio 1234, llama.cpp 8080, vLLM 8000.
-LOCAL_BASE_URL = ""  # e.g. "http://192.168.1.50:1234/v1"
+# Lemonade 13305, LM Studio 1234, llama.cpp 8080, vLLM 8000.
+# The computer can be named by IP address or by its Tailscale name, which
+# works both at home and away (see remote_ai_setup.md):
+#   "http://192.168.1.50:13305/v1"
+#   "http://gaming-pc:13305/v1"
+LOCAL_BASE_URL = ""
 
-# Only if your local server asks for a key (most don't).
+# Only if your local server asks for a key (Lemonade: the LEMONADE_API_KEY you
+# set on the PC).
 LOCAL_API_KEY = ""
 
 # ── Claude ────────────────────────────────────────────────────────────────

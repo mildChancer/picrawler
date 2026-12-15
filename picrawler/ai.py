@@ -25,15 +25,20 @@ Example::
 """
 
 import base64
+import ipaddress
 import os
 import runpy
+import socket
 import sys
+import time
+from urllib.parse import urlsplit
 
 __all__ = [
     "AISetupError",
     "DEFAULTS",
     "PROVIDERS",
     "Claude",
+    "diagnose",
     "load_settings",
     "make_llm",
 ]
@@ -170,6 +175,161 @@ def make_llm(settings=None):
     )
 
 
+# ── reaching a server over the network ──────────────────────────────────
+
+# How long to wait for the AI computer to accept a connection. A computer
+# that is off, asleep or not on Tailscale would otherwise stall the robot for
+# about two minutes before the error shows.
+CONNECT_TIMEOUT = 5
+
+_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _host_port(url):
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return parts.hostname or "", port
+
+
+def _looks_like_tailscale(host):
+    if host.endswith(".ts.net"):
+        return True
+    try:
+        return ipaddress.ip_address(host) in _TAILSCALE_NET
+    except ValueError:
+        return False
+
+
+def _network_hint(host):
+    hint = ""
+    if _looks_like_tailscale(host) or "." not in host:
+        hint = (
+            " If you connect over Tailscale, check that it is on and signed in on "
+            "both the Pi and the AI computer: run `tailscale status` on the Pi."
+        )
+    return hint
+
+
+def _connect(host, port, timeout=CONNECT_TIMEOUT):
+    """Open and close a TCP connection, raising AISetupError with the reason."""
+    where = f"{host}:{port}"
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise AISetupError(
+            f"Can't find a computer named '{host}'. Check LOCAL_HOST or "
+            f"LOCAL_BASE_URL.{_network_hint(host)}"
+        ) from e
+    last = None
+    for family, socktype, proto, _, addr in infos:
+        try:
+            with socket.socket(family, socktype, proto) as s:
+                s.settimeout(timeout)
+                s.connect(addr)
+            return
+        except OSError as e:
+            last = e
+    if isinstance(last, socket.timeout):
+        raise AISetupError(
+            f"The AI computer at {where} didn't answer within {timeout} seconds. "
+            f"It may be off or asleep, or its firewall may be blocking port {port}."
+            f"{_network_hint(host)}"
+        ) from last
+    if isinstance(last, ConnectionRefusedError):
+        raise AISetupError(
+            f"The computer at {host} is reachable, but nothing accepts connections "
+            f"on port {port}. Is the AI server running, and is it set to accept "
+            f"connections from other devices (Lemonade: `lemonade config set "
+            f"host=0.0.0.0`; Ollama: OLLAMA_HOST=0.0.0.0)?"
+        ) from last
+    raise AISetupError(
+        f"Can't connect to {where}: {last}.{_network_hint(host)}"
+    ) from last
+
+
+def _server_url(settings):
+    if settings["AI_PROVIDER"] == "ollama":
+        return f"http://{settings['LOCAL_HOST']}:11434"
+    return settings["LOCAL_BASE_URL"].rstrip("/")
+
+
+def diagnose(settings, chat=None):
+    """Check each step from the Pi to the AI, stopping at the first problem.
+
+    Args:
+        settings: A dict from ``load_settings``.
+        chat: Also ask for a one-word test reply. ``None`` means yes for a
+            local AI and no for Claude, where a reply costs a little money.
+
+    Yields:
+        (ok, step, detail) for each step checked.
+    """
+    settings = {**DEFAULTS, **settings}
+    provider = settings["AI_PROVIDER"]
+    if chat is None:
+        chat = provider != "claude"
+
+    if provider == "claude":
+        yield True, "Settings", f"Claude API, model {settings['CLAUDE_MODEL']}"
+        try:
+            llm = make_llm(settings)
+            llm.check()
+        except AISetupError as e:
+            yield False, "API key and model", str(e)
+            return
+        yield True, "API key and model", "the key works and the model exists"
+    else:
+        url = _server_url(settings)
+        host, port = _host_port(url)
+        yield True, "Settings", f"{provider} server at {url}, model {settings['LOCAL_MODEL']}"
+
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            yield False, "Find the AI computer", (
+                f"Can't find a computer named '{host}'. Check the name or IP "
+                f"address in your settings.{_network_hint(host)}"
+            )
+            return
+        addresses = sorted({info[4][0] for info in infos})
+        detail = f"'{host}' is {', '.join(addresses)}"
+        if any(_looks_like_tailscale(a) for a in addresses):
+            detail += " (a Tailscale address)"
+        yield True, "Find the AI computer", detail
+
+        try:
+            _connect(host, port)
+        except AISetupError as e:
+            yield False, "Connect", str(e)
+            return
+        yield True, "Connect", f"port {port} accepts connections"
+
+        try:
+            llm = make_llm(settings)
+            llm.check()
+        except AISetupError as e:
+            yield False, "Server and model", str(e)
+            return
+        yield True, "Server and model", f"the server answers and has '{settings['LOCAL_MODEL']}'"
+
+    if not chat:
+        return
+    try:
+        start = time.monotonic()
+        reply = "".join(
+            piece for piece in llm.prompt("Reply with only the word: ready", stream=True) if piece
+        ).strip()
+        seconds = time.monotonic() - start
+    except Exception as e:  # any failure here is the answer the user needs
+        yield False, "Test reply", f"{type(e).__name__}: {e}"
+        return
+    if not reply:
+        yield False, "Test reply", "the model answered with no text"
+        return
+    shown = reply if len(reply) <= 80 else reply[:77] + "..."
+    yield True, "Test reply", f"{shown!r} in {seconds:.1f} s"
+
+
 # ── conversation history ─────────────────────────────────────────────────
 
 
@@ -231,6 +391,13 @@ def _local_classes():
             return kwargs
 
         def prompt(self, msg, image_path=None, stream=False, **kwargs):
+            # Fail within seconds if the AI computer is off, asleep or offline.
+            try:
+                _connect(*_host_port(self.url))
+            except AISetupError as e:
+                raise AISetupError(
+                    f"{e} (Not switching to Claude: there is no automatic fallback.)"
+                ) from e.__cause__
             before = list(self.messages)
             try:
                 return super().prompt(
@@ -246,13 +413,20 @@ def _local_classes():
                 ) from e
 
         def _get(self, url):
+            _connect(*_host_port(url))
             try:
-                r = requests.get(url, headers=self._auth_headers(), timeout=5)
+                r = requests.get(url, headers=self._auth_headers(), timeout=10)
             except requests.RequestException as e:
                 raise AISetupError(
                     f"Can't reach the local AI server at {url}. Is it running, "
                     f"and is the address right?"
                 ) from e
+            if r.status_code in (401, 403):
+                raise AISetupError(
+                    f"The AI server at {url} refused the API key (HTTP "
+                    f"{r.status_code}). Set LOCAL_API_KEY to the same value as the "
+                    f"server's key (Lemonade: LEMONADE_API_KEY)."
+                )
             if r.status_code != 200:
                 raise AISetupError(
                     f"The local AI server at {url} answered HTTP {r.status_code}: "
