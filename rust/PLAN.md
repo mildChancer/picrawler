@@ -173,9 +173,10 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 | Q21 | Failed I2C writes are retried 5 times, then silently ignored. |
 | Q22 | Unknown action with `step ≥ 1` sets `move_list.stand_position`, then prints `No such action` once; `step ≤ 0` prints nothing; the default custom slot `'my action'` is `None` → `TypeError`. |
 | Q23 | Gait frames mix ints and floats; types flow into `current_coord`, return values and the offsets file. |
-| Q24 | `fileDB` creates the directory with `os.makedirs(mode=0o754)` (leaf only) and runs `sudo chmod 774 <file>` / `sudo chown -R <user>:<user> <dir>` through a shell, unquoted. |
+| Q24 | `fileDB` creates the directory with `os.makedirs(mode=0o754)` (leaf only) and runs `sudo chmod 774 <file>` / `sudo chown -R <user>:<user> <dir>` through a shell, unquoted. **Hazard:** a path with spaces or shell characters splits into several words, and `chown -R` runs as root on each of them; `<dir>` for the default path is the whole of `~/.config`. First candidate for a phase 8 fix (quote the path, chown only the file). |
 | Q25 | Every servo scans the bus and picks the first present of `0x14, 0x15, 0x16`, else `0x14`. |
 | Q26 | Speed is clamped with `max(0, speed)` then `min(100, speed)` (NaN speed → `0`). |
+| Q27 | `fileDB.set` empties the file and rewrites it in place (no temporary file and rename): a power cut, crash or full SD card during the write loses every saved offset, and a full card raises `OSError` after the file is already empty. `fileDB.get` on a missing file creates it empty (no header). Phase 8 candidate: write a temporary file and rename it. |
 
 ## 7. Contract boundaries (documented deviations)
 
@@ -193,7 +194,7 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 | D10 | The default offsets path (`~/.config/.picrawler.config`) is resolved on first use, not at import. |
 | D11 | Process-wide Python state (mutable defaults) is process-wide in Rust too; `reset_mutable_defaults()` exists for test isolation. |
 | D12 | Pins are integer channels; robot_hat's `"P<n>"` strings and float channels are not accepted. |
-| D13 | The offsets file must be valid UTF-8 for `fileDB.set` (Python raises `UnicodeDecodeError`, Rust `Unsupported`); `get` falls back to the default in both. A NUL byte in its path is `Unsupported`. |
+| D13 | The offsets file must be valid UTF-8 for `fileDB.set` (Python raises `UnicodeDecodeError`, Rust `Unsupported`); `get` falls back to the default in both. Read, write and close failures are the same `OSError`s as Python's. A NUL byte in its path is `Unsupported`. |
 | D14 | Gait frames and custom actions hold leg lists only; other Python objects inside a frame (tuples, numbers, dicts) are not representable. |
 | D15 | Linux backend: shell output, the user name or a `command_path` result that is not valid UTF-8 is `Unsupported` (Python raises `UnicodeDecodeError` or returns surrogates). The fire-and-forget `os.popen` sends the command's stdout to `/dev/null`; Python closes the dropped pipe, so a command that prints would get `SIGPIPE` there (the `sudo chmod`/`chown` it runs print nothing). |
 

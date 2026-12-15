@@ -96,28 +96,52 @@ pub fn default_offset_file() -> PyResult<String> {
     ))
 }
 
-/// The current user's home directory from the password database.
+/// The current user's home directory from the password database, like
+/// `pwd.getpwuid(os.getuid()).pw_dir`: the buffer starts at
+/// `sysconf(_SC_GETPW_R_SIZE_MAX)` (else 1024) and doubles while
+/// `getpwuid_r` answers `ERANGE`. Not found is `None` (Python: `KeyError`,
+/// which `expanduser` turns into the unchanged path).
 fn passwd_home() -> PyResult<Option<String>> {
-    let mut buf = vec![0 as libc::c_char; 16384];
-    // SAFETY: getpwuid_r writes into `pwd` and `buf`, both owned here, and
-    // sets `result` to null or to `&pwd`.
-    unsafe {
-        let mut pwd: libc::passwd = std::mem::zeroed();
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(
-            libc::getuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut result,
-        );
-        if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-            return Ok(None);
+    // SAFETY: sysconf has no preconditions.
+    let size = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
+        n if n > 0 => n as usize,
+        _ => 1024,
+    };
+    passwd_home_from(size)
+}
+
+/// [`passwd_home`] starting from a `size`-byte buffer.
+fn passwd_home_from(mut size: usize) -> PyResult<Option<String>> {
+    loop {
+        let mut buf = vec![0 as libc::c_char; size];
+        // SAFETY: getpwuid_r writes into `pwd` and `buf`, both owned here,
+        // and sets `result` to null or to `&pwd`.
+        unsafe {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut result: *mut libc::passwd = std::ptr::null_mut();
+            let rc = libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::ERANGE && result.is_null() {
+                size = size
+                    .checked_mul(2)
+                    .filter(|&n| n <= isize::MAX as usize)
+                    .ok_or_else(|| PyErr::unsupported("password entry too large (MemoryError)"))?;
+                continue;
+            }
+            if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+                return Ok(None);
+            }
+            let dir = std::ffi::CStr::from_ptr(pwd.pw_dir);
+            return dir
+                .to_str()
+                .map(|s| Some(s.to_string()))
+                .map_err(|_| PyErr::unsupported("home directory is not valid UTF-8"));
         }
-        let dir = std::ffi::CStr::from_ptr(pwd.pw_dir);
-        dir.to_str()
-            .map(|s| Some(s.to_string()))
-            .map_err(|_| PyErr::unsupported("home directory is not valid UTF-8"))
     }
 }
 
@@ -480,4 +504,17 @@ fn clamped_coords(translate_list: &[Num]) -> PyResult<Vec<LegCell>> {
         coords.push(LegCell::new(polar2coord([a, b, c])?));
     }
     Ok(coords)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwd_lookup_grows_its_buffer() {
+        // pwd.getpwuid(os.getuid()).pw_dir, which retries on ERANGE
+        let home = passwd_home_from(16384).unwrap();
+        assert!(home.is_some());
+        assert_eq!(passwd_home_from(1).unwrap(), home);
+    }
 }

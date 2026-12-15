@@ -84,19 +84,38 @@ fn makedirs(name: &str, mode: u32) -> PyResult<()> {
     mkdir(name, mode)
 }
 
-/// `open(path, 'w').write(text)`.
+/// An `OSError` raised after a successful `open`: CPython gives it no
+/// file name (`[Errno 28] No space left on device`).
+fn io_err(e: &std::io::Error) -> PyErr {
+    match errno_of(e) {
+        Ok(errno) => PyErr::os_error(errno, None),
+        Err(u) => u,
+    }
+}
+
+/// `open(path, 'w').write(text)` and `close()`. A failed write (a full SD
+/// card) or close is an `OSError`, as in Python; like Python, the file has
+/// already been emptied by then.
 fn write_text(path: &str, text: &str) -> PyResult<()> {
+    use std::os::fd::IntoRawFd;
     let mut f = fs::File::create(path).map_err(|e| os_err(&e, path))?;
-    f.write_all(text.as_bytes())
-        .map_err(|e| PyErr::unsupported(format!("write failed: {}", e)))
+    f.write_all(text.as_bytes()).map_err(|e| io_err(&e))?;
+    let fd = f.into_raw_fd();
+    // SAFETY: `fd` came from into_raw_fd() and is closed exactly once.
+    if unsafe { libc::close(fd) } != 0 {
+        return Err(io_err(&std::io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 /// Why `open(path, 'r').readlines()` failed.
 enum ReadFailure {
     /// The `open` call raised this `OSError`.
     Open(PyErr),
-    /// Reading or UTF-8 decoding failed after a successful `open`.
-    Read,
+    /// Reading after a successful `open` raised this `OSError`.
+    Io(PyErr),
+    /// The file is not valid UTF-8 (Python: `UnicodeDecodeError`).
+    Decode,
 }
 
 /// `open(path, 'r').readlines()` (UTF-8, universal newlines).
@@ -108,11 +127,12 @@ fn read_lines(path: &str) -> Result<Vec<String>, ReadFailure> {
             return Err(ReadFailure::Open(PyErr::os_error(libc::EISDIR, Some(path))))
         }
         Ok(_) => {}
-        Err(_) => return Err(ReadFailure::Read),
+        Err(e) => return Err(ReadFailure::Io(io_err(&e))),
     }
     let mut bytes = Vec::new();
-    f.read_to_end(&mut bytes).map_err(|_| ReadFailure::Read)?;
-    let text = String::from_utf8(bytes).map_err(|_| ReadFailure::Read)?;
+    f.read_to_end(&mut bytes)
+        .map_err(|e| ReadFailure::Io(io_err(&e)))?;
+    let text = String::from_utf8(bytes).map_err(|_| ReadFailure::Decode)?;
     Ok(readlines_universal(&text))
 }
 
@@ -216,10 +236,10 @@ impl FileDb {
     pub fn set(&self, name: &str, value: &str) -> PyResult<()> {
         let mut lines = match read_lines(&self.db) {
             Ok(lines) => lines,
-            Err(ReadFailure::Open(e)) => return Err(e),
-            Err(ReadFailure::Read) => {
+            Err(ReadFailure::Open(e) | ReadFailure::Io(e)) => return Err(e),
+            Err(ReadFailure::Decode) => {
                 return Err(PyErr::unsupported(
-                    "offsets file is not readable UTF-8 (PLAN.md D6)",
+                    "offsets file is not valid UTF-8 (PLAN.md D13)",
                 ))
             }
         };
@@ -235,5 +255,50 @@ impl FileDb {
             lines.push(format!("{} = {}\n\n", name, value));
         }
         write_text(&self.db, &lines.concat())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Expected errors come from CPython 3.13 on the same files.
+    use super::*;
+
+    #[test]
+    fn write_errors_are_os_errors_without_a_file_name() {
+        // with open('/dev/full', 'w') as f: f.write(...)
+        assert_eq!(
+            write_text("/dev/full", HEADER),
+            Err(PyErr::new(
+                PyExc::OSError,
+                "[Errno 28] No space left on device"
+            ))
+        );
+    }
+
+    #[test]
+    fn read_errors_are_os_errors_when_saving() {
+        // open('/proc/self/mem').readlines() raises [Errno 5]; get() turns
+        // any such error into the default, set() raises it.
+        let db = FileDb {
+            db: "/proc/self/mem".to_string(),
+        };
+        assert_eq!(db.get("x", "dflt"), Ok("dflt".to_string()));
+        assert_eq!(
+            db.set("x", "1"),
+            Err(PyErr::new(PyExc::OSError, "[Errno 5] Input/output error"))
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_is_unsupported_when_saving() {
+        let path = std::env::temp_dir().join(format!("picrawler-fdb-{}", std::process::id()));
+        fs::write(&path, b"a = 1\n\xff\n\n").unwrap();
+        let db = FileDb {
+            db: path.to_str().unwrap().to_string(),
+        };
+        assert_eq!(db.get("a", "dflt"), Ok("dflt".to_string()));
+        assert_eq!(db.set("a", "2").map_err(|e| e.exc), Err(PyExc::Unsupported));
+        assert_eq!(fs::read(&path).unwrap(), b"a = 1\n\xff\n\n");
+        fs::remove_file(&path).unwrap();
     }
 }
