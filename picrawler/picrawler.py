@@ -4,6 +4,12 @@ import os
 import time
 import math
 
+
+def _acos(x):
+    # Clamp to acos's domain so float rounding at the reach limits can't raise.
+    return math.acos(max(-1.0, min(1.0, x)))
+
+
 class Picrawler(Robot):
     A = 48
     B = 78
@@ -40,8 +46,17 @@ class Picrawler(Robot):
         self.coord_temp = [[60, 0, -30], [60, 0, -30], [60, 0, -30], [60, 0, -30]]
 
     def coord2polar(self, coord):
+        """Inverse kinematics for one leg.
+
+        Takes a leg-tip coordinate [x, y, z] in mm and returns [alpha, beta,
+        gamma] in degrees: alpha = upper-leg pitch, beta = knee, gamma = hip
+        yaw. Out-of-reach targets are pulled back onto the reachable boundary.
+
+        Note the return order differs from servo order: set_angle() and
+        polar2coord() take [beta, alpha, gamma].
+        """
         x,y,z = coord
-        
+
         L = math.sqrt(x**2+y**2+z**2)
         if L == 0:
             L = 0.1
@@ -54,19 +69,17 @@ class Picrawler(Robot):
             temp = (self.A+self.B+self.C)/L
             x = temp * x
             y = temp * y
-            z = temp * z   
-
-        self.coord_temp.append([x,y,z])
+            z = temp * z
 
         w = math.sqrt(math.pow(x,2) + math.pow(y,2))
         v = w - self.C
         u = math.sqrt(math.pow(z,2) + math.pow(v,2))
         u = max(30, min(91.58, u))
         cos_angle1 = (self.B**2 + self.A**2 - u**2) / (2 * self.B * self.A)
-        beta = math.acos(cos_angle1)
+        beta = _acos(cos_angle1)
 
         angle1 = math.atan2(z, v)
-        angle2 = math.acos((self.A**2 + u**2 - self.B**2)/(2*self.A*u))
+        angle2 = _acos((self.A**2 + u**2 - self.B**2)/(2*self.A*u))
         alpha = angle2 + angle1
 
         gamma = math.atan2(y, x)
@@ -78,11 +91,17 @@ class Picrawler(Robot):
         return [round(alpha,4), round(beta,4), round(gamma,4)]
 
     def polar2coord(self, angles):
-        alpha, beta, gamma = angles
+        """Forward kinematics for one leg.
 
-        L1 = math.sqrt(self.A**2+self.B**2-2*self.A*self.B*math.cos((90+alpha)/180*math.pi))
-        angle = math.acos((self.A**2+L1**2-self.B**2)/(2*self.A*L1))*180/math.pi
-        angle = 90 - beta - angle
+        Takes servo-order angles [beta, alpha, gamma] (the order set_angle()
+        and servo_positions use), NOT coord2polar()'s [alpha, beta, gamma]
+        order. Returns the leg-tip coordinate [x, y, z] in mm.
+        """
+        beta, alpha, gamma = angles
+
+        L1 = math.sqrt(self.A**2+self.B**2-2*self.A*self.B*math.cos((90+beta)/180*math.pi))
+        angle = _acos((self.A**2+L1**2-self.B**2)/(2*self.A*L1))*180/math.pi
+        angle = 90 - alpha - angle
         L = L1*math.cos(angle*math.pi/180) + self.C
 
         x = L*math.sin((45+gamma)*math.pi/180)
@@ -100,28 +119,29 @@ class Picrawler(Robot):
             return x
 
     def limit_angle(self,angles):
-        alpha, beta, gamma = angles
-        # print('input: %s'%angles)
-        # limit 
+        """Clamp one leg's servo-order angles [beta, alpha, gamma].
+
+        Returns (limit_flag, clamped_angles); limit_flag is True if any angle
+        had to be clamped.
+        """
+        beta, alpha, gamma = angles
         limit_flag = False
-        # alpha
-        temp = self.limit(-90,90,alpha)
-        if temp != alpha:
-            alpha = temp
-            limit_flag = True
-        # beta
-        temp = self.limit(-10,90,beta)
+        # beta (knee)
+        temp = self.limit(-90,90,beta)
         if temp != beta:
             beta = temp
             limit_flag = True
-        # gamma
+        # alpha (upper-leg pitch)
+        temp = self.limit(-10,90,alpha)
+        if temp != alpha:
+            alpha = temp
+            limit_flag = True
+        # gamma (hip yaw)
         temp = self.limit(-60,60,gamma)
         if temp != gamma:
             gamma = temp
             limit_flag = True
-        #return
-        # print('output: %s'%[alpha,beta,gamma])
-        return limit_flag,[alpha,beta,gamma]
+        return limit_flag,[beta,alpha,gamma]
 
     def do_action(self, motion_name, step=1, speed=50):
         try:
@@ -149,24 +169,33 @@ class Picrawler(Robot):
             translate_list += angles
             results.append(result)
         
-        if True in results:
-            if israise == True:
-                raise ValueError('\033[1;35mCoordinates out of controllable range.\033[0m')
-            else:
-                try:
-                    # print('\033[1;35mCoordinates out of controllable range.\033[0m')
-                    coords = []
-                    # Calculate coordinates 
-                    for i in range(4):
-                        coords.append(self.polar2coord([translate_list[i*3],translate_list[i*3+1],translate_list[i*3+2]]))
-                    self.current_coord = list.copy(coords)
-                except Exception as e:
-                    print('re : %s'%e)
-        else:
-            self.current_coord = list.copy(self.coord_temp)
+        if True in results and israise == True:
+            raise ValueError('\033[1;35mCoordinates out of controllable range.\033[0m')
 
-        self.servo_move(translate_list, speed)  
+        self._update_current_coord(translate_list)
+
+        self.servo_move(translate_list, speed)
         return list.copy(translate_list)
+
+    def _update_current_coord(self, translate_list):
+        """Record where each leg tip ends up, from the final servo angles.
+
+        Forward kinematics is the source of truth, because coord2polar() and
+        limit_angle() may have pulled an out-of-reach target back. If the
+        requested coordinate (coord_temp, set by do_step) is within 0.01 mm
+        of that, keep the requested value so reachable targets don't show
+        float noise like 44.9999. Fresh lists are stored so in-place edits to
+        current_coord can't change a gait's frames.
+        """
+        coords = []
+        for i in range(len(translate_list) // 3):
+            actual = self.polar2coord(translate_list[i*3:i*3+3])
+            requested = self.coord_temp[i] if i < len(self.coord_temp) else None
+            if requested is not None and all(abs(a - r) < 0.01 for a, r in zip(actual, requested)):
+                coords.append(list(requested))
+            else:
+                coords.append(actual)
+        self.current_coord = coords
 
     def do_step(self, _step, speed=50, israise=False):
         if isinstance(_step, str):

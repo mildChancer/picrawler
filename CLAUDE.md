@@ -41,7 +41,8 @@ examples/              # Numbered demo scripts (0-19, matching online course)
 **`picrawler/picrawler.py`** — The single-file core:
 
 - **`Picrawler(Robot)`** — Main class, extends `robot_hat.Robot`. Drives 12 servos (3 per leg × 4 legs) via PWM pins defined in `PIN_LIST`.
-  - `coord2polar(coord)` / `polar2coord(angles)` — Inverse and forward kinematics converting between Cartesian leg-tip coordinates (x,y,z) and servo angles (alpha/beta/gamma).
+  - `coord2polar(coord)` / `polar2coord(angles)` — Inverse and forward kinematics converting between Cartesian leg-tip coordinates (x,y,z) and joint angles. Watch the order: `coord2polar` returns `[alpha, beta, gamma]` (upper-leg pitch, knee, hip yaw), but `polar2coord`, `limit_angle` and `set_angle` take servo order `[beta, alpha, gamma]`, so `polar2coord(coord2polar(c))` is not a round trip.
+  - `current_coord` — Where each leg tip actually is after the last move (computed from the final servo angles, so out-of-reach targets show the clamped position).
   - `do_step(_step, speed)` — Execute one gait frame: either a list of 4 coordinate-tuples, or a named key into `self.step_list`.
   - `do_action(motion_name, step, speed)` — Repeat a named MoveList action `step` times.
   - `set_angle(angles_list, speed)` — Low-level servo angle write with limit clamping.
