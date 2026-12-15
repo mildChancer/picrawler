@@ -1468,8 +1468,52 @@ def suite_fuzz(scale):
     return out
 
 
+def safe_copy(sc):
+    """The scenario with the safe offsets file (Picrawler.SAFE_OFFSET_FILE,
+    SafeFileDB; Rust Fixes::default())."""
+    sc = json.loads(json.dumps(sc))
+    sc['name'] += '_safe'
+    for op in sc['ops']:
+        if op['op'] in ('new', 'filedb_new'):
+            op['safe'] = True
+    return sc
+
+
+@suite
+def suite_safefile(scale):
+    """The safe offsets file: picrawler's own Python code against the Rust
+    fix, on every offsets-file and construction scenario, plus the cases
+    the fix is about (links, modes, the folders it creates)."""
+    out = [safe_copy(sc) for sc in suite_filedb(scale) + offsets_scenarios()
+           + construction_scenarios()]
+    db = 'db/x.config'
+    extra = [
+        scenario('safefile_link', [
+            fdb_new('link.config'), fdb_get('a'), fdb_set('a', '2'), fdb_get('a'), snap()],
+            {'files': [dir_entry('db'), file_entry(db, text='a = 1\n\n'),
+                       symlink_entry('link.config', db)]}),
+        scenario('safefile_dangling_link', [
+            fdb_new('link.config'), fdb_get('a'), fdb_set('a', '2'), snap()],
+            {'files': [symlink_entry('link.config', 'db/none.config')]}),
+        scenario('safefile_mode_kept', [
+            fdb_new(db), fdb_set('a', '2'), fdb_set('b', '3'), snap()],
+            {'files': [dir_entry('db', mode=0o750),
+                       file_entry(db, text='a = 1\n\n', mode=0o640)]}),
+        scenario('safefile_new_folders', [
+            fdb_new('n1/n2/n3/x.config'), snap(), fdb_set('a', '1'), snap()]),
+        scenario('safefile_no_user', [fdb_new(db), fdb_set('a', '1'), snap()],
+                 {'user': ''}),
+        scenario('safefile_device', [
+            fdb_new('null.config'), fdb_set('a', '1'), fdb_get('a')],
+            {'files': [symlink_entry('null.config', '/dev/null')]}),
+    ]
+    for sc in extra:
+        out.append(safe_copy(sc))
+    return out
+
+
 ALL_SUITES = ['pymath', 'kinematics', 'gaits', 'names', 'controller', 'robot', 'hat',
-              'filedb', 'fuzz']
+              'filedb', 'safefile', 'fuzz']
 assert sorted(ALL_SUITES) == sorted(SUITES), (ALL_SUITES, sorted(SUITES))
 
 

@@ -20,7 +20,7 @@ For development iteration:
 sudo pip3 uninstall picrawler --break -y && sudo pip3 install . --break --no-deps --no-build-isolation
 ```
 
-Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py` and `examples/voice_active_crawler.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
+Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py`, `picrawler/offsets_file.py` and `examples/voice_active_crawler.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
 
 ## Architecture
 
@@ -30,6 +30,7 @@ picrawler/
   picrawler.py         # Core library (~650 lines)
   llm.py               # Re-exports LLM classes from robot_hat.llm
   ai.py                # Provider-agnostic AI: local (Ollama / OpenAI-compatible) or Claude
+  offsets_file.py      # SafeFileDB: safe saving of the servo offsets file
   voice_assistant.py   # Re-exports VoiceAssistant from robot_hat.voice_assistant
   stt.py               # Re-exports STT from robot_hat.stt
   tts.py               # Re-exports TTS from robot_hat.tts
@@ -127,3 +128,5 @@ Configure API keys in `examples/secret.py` before running examples 17-19. Exampl
 ## Calibration data
 
 Servo offset calibration is stored at `~/.config/.picrawler.config`. The file is read/written by `robot_hat.Robot` via the `db` parameter passed to `super().__init__()`.
+
+`Picrawler` makes `Robot.__init__` build `picrawler.offsets_file.SafeFileDB` instead of robot_hat's `fileDB` (same format and results). Saving writes a temporary file next to it, fsyncs and renames it, so a power cut or full SD card can't empty the file. The ownership fix-up changes the mode and owner of the offsets file itself, plus any folders it just created, with direct system calls (no `sudo chown -R` of `~/.config` through a shell; symbolic links are not followed). `Picrawler.SAFE_OFFSET_FILE = False` restores the original; the Rust parity harness uses that for every suite but `safefile`.

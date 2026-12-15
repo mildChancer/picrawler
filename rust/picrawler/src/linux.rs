@@ -226,6 +226,17 @@ impl Platform for LinuxPlatform {
         })
     }
 
+    fn fix_owner(
+        &mut self,
+        path: &str,
+        mode: Option<&str>,
+        owner: Option<&str>,
+        created_dirs: &[String],
+    ) -> PyResult<()> {
+        crate::filedb::fix_owner_os(path, mode, owner, created_dirs);
+        Ok(())
+    }
+
     fn popen(&mut self, cmd: &str) -> PyResult<()> {
         check_nul(cmd)?;
         let mut child = Command::new("/bin/sh")

@@ -63,6 +63,7 @@ def import_targets():
 
 robot_hat, pc = import_targets()
 from robot_hat.filedb import fileDB  # noqa: E402
+from picrawler.offsets_file import SafeFileDB  # noqa: E402
 from robot_hat.i2c import I2C  # noqa: E402
 
 # ------------------------------------------------------------------ encoding
@@ -236,6 +237,11 @@ class FakeStdout:
         pass
 
 
+def fake_fix_owner(file_path, mode, owner, created_dirs):
+    SIM.emit({'ev': 'fix_owner', 'path': SIM.norm(file_path), 'mode': mode, 'owner': owner,
+              'dirs': [SIM.norm(d) for d in created_dirs]})
+
+
 def install_fakes():
     robot_hat.i2c.SMBus = FakeSMBus
     robot_hat.i2c.command_path = fake_command_path
@@ -246,6 +252,7 @@ def install_fakes():
     time.sleep = fake_sleep
     time.time = fake_time
     os.popen = fake_popen
+    sys.modules['picrawler.offsets_file'].fix_owner = fake_fix_owner
 
 
 # ---------------------------------------------------------------- scenarios
@@ -447,6 +454,7 @@ class Ctx:
         kind = op['op']
         if kind == 'new':
             pc.Picrawler.OFFSET_FILE = self.path(op['offset_file'])
+            pc.Picrawler.SAFE_OFFSET_FILE = bool(op.get('safe', False))
             kwargs = {}
             if op.get('pin_list') is not None:
                 kwargs['pin_list'] = list(op['pin_list'])
@@ -501,7 +509,8 @@ class Ctx:
             return py_op(op)
         if kind == 'filedb_new':
             self.db = None
-            self.db = fileDB(db=self.path(op['path']), mode='774', owner=robot_hat.robot.User)
+            cls = SafeFileDB if op.get('safe', False) else fileDB
+            self.db = cls(db=self.path(op['path']), mode='774', owner=robot_hat.robot.User)
             return None
         if kind == 'filedb_get':
             return self.db.get(op['name'], default_value=op['default'])

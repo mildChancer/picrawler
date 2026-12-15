@@ -40,6 +40,16 @@ pub trait Platform: Send {
     /// `robot_hat.robot.User`: `echo ${SUDO_USER:-$LOGNAME}`, first line,
     /// stripped. Python evaluates it once, when `robot_hat` is imported.
     fn user_name(&mut self) -> PyResult<String>;
+    /// The safe offsets file's ownership fix-up (`offsets_file.fix_owner`
+    /// in Python, PLAN.md Q24): `mode` and `owner` for the file itself and
+    /// `owner` for the folders it has just created. Never fails.
+    fn fix_owner(
+        &mut self,
+        path: &str,
+        mode: Option<&str>,
+        owner: Option<&str>,
+        created_dirs: &[String],
+    ) -> PyResult<()>;
 }
 
 /// One recorded platform call.
@@ -63,6 +73,13 @@ pub enum Event {
     Run { cmd: String },
     /// `os.popen(cmd)`.
     Popen { cmd: String },
+    /// [`Platform::fix_owner`].
+    FixOwner {
+        path: String,
+        mode: Option<String>,
+        owner: Option<String>,
+        dirs: Vec<String>,
+    },
     /// `time.sleep(secs)`, with the argument's Python type.
     Sleep { secs: Num },
     /// Text written to stdout; consecutive writes are merged into one event.
@@ -244,6 +261,22 @@ impl Platform for SimPlatform {
     fn popen(&mut self, cmd: &str) -> PyResult<()> {
         self.state().events.push(Event::Popen {
             cmd: cmd.to_string(),
+        });
+        Ok(())
+    }
+
+    fn fix_owner(
+        &mut self,
+        path: &str,
+        mode: Option<&str>,
+        owner: Option<&str>,
+        created_dirs: &[String],
+    ) -> PyResult<()> {
+        self.state().events.push(Event::FixOwner {
+            path: path.to_string(),
+            mode: mode.map(str::to_string),
+            owner: owner.map(str::to_string),
+            dirs: created_dirs.to_vec(),
         });
         Ok(())
     }

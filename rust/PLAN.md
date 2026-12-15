@@ -76,7 +76,7 @@ Each section names the Python source it ports and the parity suites that prove i
 | 6 | HAT driver | `robot_hat.Servo`, `PWM`, `I2C` (write dispatch, retry, address scan), `device.reset_mcu` | `hat`, `platform` | exact SMBus traces in every suite, `hat` (fault injection, scan outputs, GPIO tools) | **done, parity green** |
 | 6b | Linux backend | smbus2 ioctls, `i2cdetect`, `pinctrl` | `linux` (feature) | reviewed against smbus2, robot_hat and CPython 3.13; unit tests (`cargo test -p picrawler --features linux`); clippy clean for aarch64, armv7, armv6 (gnueabihf) and aarch64-musl; kernel struct layouts asserted at compile time; **unproven until run on a Pi** | written, reviewed |
 | 7 | Python bindings | public `Picrawler` API | `picrawler-py` (PyO3) | rerun the parity suites through the bindings | later |
-| 8 | Quirk fixes | §6 | opt-in `Fixes` flags | new expected outputs per fix | later |
+| 8 | Quirk fixes | §6 | `Fixes` flags, on by default; `Fixes::ORIGINAL` for parity | per fix: Python's own fixed code as the oracle where there is one (`safefile`) | Q24 + Q27 **done, parity green**; others later |
 | 9 | Rust examples / CLI | `examples/*.py` motion examples | `examples/` | manual on hardware | later |
 
 ## 4. Parity contract
@@ -135,7 +135,7 @@ full diff. The fixture suites run one at a time because the mutable defaults are
 (D11).
 
 Suites: `pymath`, `kinematics`, `gaits`, `names`, `controller`, `robot`, `hat`, `filedb`,
-`fuzz`: 1,195 scenarios and 28,435 ops at `--scale 1`, all identical. `pymath` includes `repr`
+`safefile`, `fuzz`: 1,283 scenarios and 28,994 ops at `--scale 1`, all identical. `pymath` includes `repr`
 of every power of two, ±2^-1074 to ±2^1023. A `--scale 5` run of
 `pymath`, `kinematics`, `gaits` and `fuzz` (about 88k ops, made before the `pymath` random
 counts were halved) was identical too.
@@ -172,6 +172,27 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
   `inf`/`nan` spellings, NUL, DEL, whitespace) then matched CPython on every one, apart from
   valid hex numbers beyond 64 bits (D2).
 
+**The safe offsets file (`safefile` suite, phase 8).** Q24 and Q27 are fixed on both sides:
+picrawler's own `picrawler/offsets_file.py` (`SafeFileDB`, used by `Picrawler` unless
+`Picrawler.SAFE_OFFSET_FILE = False`) and the Rust `FileDb` with `safe` (on through
+`Fixes::default()`). Every other suite runs the original (`SAFE_OFFSET_FILE = False`,
+`Fixes::ORIGINAL`). `safefile` reruns every `filedb`, offsets and construction scenario with the
+fix on both sides, plus symbolic links, kept modes, new folders, no user and a device: the
+Python fix is the oracle for the Rust one. Saving writes `.<name>.XXXXXX` next to the real file
+(links resolved), copies its mode and owner, fsyncs, renames it over the file and fsyncs the
+folder; a path that is not a regular file, or a folder that refuses a new file (EACCES/EPERM),
+is written in place as before. The fix-up is a `Platform::fix_owner` call (an event in the
+simulation, `filedb::fix_owner_os` on Linux): mode and owner for the file, opened with
+`O_NOFOLLOW` and changed only if it is a regular file, and the owner for the folders that
+`makedirs` just created; the group is the one named like the user, else the user's own group;
+errors are ignored; no shell, no `sudo`. Both sides' unit tests (`tests/test_offsets_file.py`,
+`cargo test -p picrawler --lib filedb`) do the real calls (ownership as root), a failed save
+(a mocked full card in Python, `RLIMIT_FSIZE` in a child process in Rust, a killed process in
+Python) and check that robot_hat's own `fileDB` empties the file in the same case. Nine
+deliberate breaks of the fix (in-place save, following links, not tracking new folders, not
+checking for a regular file, the `Picrawler` hook, …) were each caught. Error texts that
+name the temporary file differ between the two (its random part).
+
 ## 6. Quirk register (kept on purpose; fix later behind opt-in flags)
 
 | ID | Python behaviour reproduced |
@@ -199,10 +220,10 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 | Q21 | Failed I2C writes are retried 5 times, then silently ignored. |
 | Q22 | Unknown action with `step ≥ 1` sets `move_list.stand_position`, then prints `No such action` once; `step ≤ 0` prints nothing; the default custom slot `'my action'` is `None` → `TypeError`. |
 | Q23 | Gait frames mix ints and floats; types flow into `current_coord`, return values and the offsets file. |
-| Q24 | `fileDB` creates the directory with `os.makedirs(mode=0o754)` (leaf only) and runs `sudo chmod 774 <file>` / `sudo chown -R <user>:<user> <dir>` through a shell, unquoted. **Hazard:** a path with spaces or shell characters splits into several words, and `chown -R` runs as root on each of them; `<dir>` for the default path is the whole of `~/.config`. First candidate for a phase 8 fix (quote the path, chown only the file). |
+| Q24 | `fileDB` creates the directory with `os.makedirs(mode=0o754)` (leaf only) and runs `sudo chmod 774 <file>` / `sudo chown -R <user>:<user> <dir>` through a shell, unquoted. **Hazard:** a path with spaces or shell characters splits into several words, and `chown -R` runs as root on each of them; `<dir>` for the default path is the whole of `~/.config`. First candidate for a phase 8 fix (quote the path, chown only the file). **Fixed** (on by default; see "The safe offsets file" in §5): the owner and mode of the file only, plus folders just created, by direct calls. |
 | Q25 | Every servo scans the bus and picks the first present of `0x14, 0x15, 0x16`, else `0x14`. |
 | Q26 | Speed is clamped with `max(0, speed)` then `min(100, speed)` (NaN speed → `0`). |
-| Q27 | `fileDB.set` empties the file and rewrites it in place (no temporary file and rename): a power cut, crash or full SD card during the write loses every saved offset, and a full card raises `OSError` after the file is already empty. `fileDB.get` on a missing file creates it empty (no header). Phase 8 candidate: write a temporary file and rename it. |
+| Q27 | `fileDB.set` empties the file and rewrites it in place (no temporary file and rename): a power cut, crash or full SD card during the write loses every saved offset, and a full card raises `OSError` after the file is already empty. `fileDB.get` on a missing file creates it empty (no header). Phase 8 candidate: write a temporary file and rename it. **Fixed** (on by default): temporary file, fsync, rename. |
 
 ## 7. Contract boundaries (documented deviations)
 
@@ -232,7 +253,7 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 | 1–6 | Sections 1–6 with parity suites green | done |
 | 6b | Linux backend: written, reviewed, unit-tested and checked for the Pi targets; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | written, unproven |
 | 7 | PyO3 bindings: proxy list types that keep Python identity semantics; rerun parity through them | later |
-| 8 | Opt-in quirk fixes (§6), each with its own expected outputs | later |
+| 8 | Quirk fixes (§6), on by default, each with its own expected outputs: Q24 + Q27 (safe offsets file) done in Python and Rust | in progress |
 | 9 | Rust motion examples and CLI | later |
 
 ## 9. Risks

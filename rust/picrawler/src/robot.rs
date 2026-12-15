@@ -32,7 +32,9 @@ pub struct Robot {
 }
 
 impl Robot {
-    /// `Robot(pin_list, db, name, init_angles, init_order)`.
+    /// `Robot(pin_list, db, name, init_angles, init_order)`. `safe_file`
+    /// builds the offsets file as picrawler's `SafeFileDB` instead of
+    /// `fileDB` (PLAN.md Q24, Q27).
     pub fn new(
         p: &mut dyn Platform,
         pin_list: &[i64],
@@ -40,12 +42,13 @@ impl Robot {
         name: Option<&str>,
         init_angles: Option<&[Num]>,
         init_order: Option<&[i64]>,
+        safe_file: bool,
     ) -> PyResult<Robot> {
         let pin_num = pin_list.len();
         let name = name.unwrap_or("other").to_string();
         let offset_value_name = format!("{}_servo_offset_list", name);
         let user = p.user_name()?;
-        let db = FileDb::new(p, db, Some("774"), Some(&user))?;
+        let db = FileDb::new(p, db, Some("774"), Some(&user), safe_file)?;
         let temp = db.get(&offset_value_name, &list_repr(&vec![Int(0); pin_num]))?;
         let mut offset = Vec::new();
         for i in strip_chars(&temp, "[]").split(',') {

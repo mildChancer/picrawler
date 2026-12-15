@@ -7,7 +7,7 @@
 //! Python tests and `tests/fixtures.rs` apply (PLAN.md §4).
 
 use picrawler::cell::{self, LegCell, SharedList};
-use picrawler::crawler::{Options, Picrawler, StepArg, PIN_LIST};
+use picrawler::crawler::{Fixes, Options, Picrawler, StepArg, PIN_LIST};
 use picrawler::filedb::FileDb;
 use picrawler::hat::I2c;
 use picrawler::platform::{Event, Platform, SimConfig, SimPlatform};
@@ -99,6 +99,18 @@ fn enc_event(e: &Event, norm: &dyn Fn(&str) -> String) -> Value {
         Event::Path { cmd, path } => json!({"ev": "path", "cmd": norm(cmd), "path": norm(path)}),
         Event::Run { cmd } => json!({"ev": "run", "cmd": norm(cmd)}),
         Event::Popen { cmd } => json!({"ev": "popen", "cmd": norm(cmd)}),
+        Event::FixOwner {
+            path,
+            mode,
+            owner,
+            dirs,
+        } => json!({
+            "ev": "fix_owner",
+            "path": norm(path),
+            "mode": mode,
+            "owner": owner,
+            "dirs": dirs.iter().map(|d| norm(d)).collect::<Vec<_>>(),
+        }),
         Event::Sleep { secs } => json!({"ev": "sleep", "v": enc_num(*secs)}),
         Event::Print { text } => json!({"ev": "print", "text": norm(text)}),
     }
@@ -149,6 +161,11 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("missing string {:?} in {}", k, v))
+}
+
+/// The op's `"safe"` flag: the safe offsets file (absent means original).
+fn safe(op: &Value) -> bool {
+    op.get("safe").and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn i(v: &Value, k: &str) -> i64 {
@@ -558,6 +575,11 @@ impl Ctx {
                         pin_list,
                         init_angles,
                         offset_file,
+                        fixes: if safe(op) {
+                            Fixes::default()
+                        } else {
+                            Fixes::ORIGINAL
+                        },
                     },
                 )?;
                 self.robot = Some(r);
@@ -626,7 +648,13 @@ impl Ctx {
                 let mut sim = self.sim.clone();
                 let user = sim.user_name()?;
                 self.db = None;
-                self.db = Some(FileDb::new(&mut sim, &path, Some("774"), Some(&user))?);
+                self.db = Some(FileDb::new(
+                    &mut sim,
+                    &path,
+                    Some("774"),
+                    Some(&user),
+                    safe(op),
+                )?);
                 Ok(Value::Null)
             }
             "filedb_get" => {

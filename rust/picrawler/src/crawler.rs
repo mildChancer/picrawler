@@ -41,15 +41,42 @@ pub enum StepArg {
     Other,
 }
 
+/// Fixes to the original Python behaviour (PLAN.md §6, phase 8). All are on
+/// by default; [`Fixes::ORIGINAL`] turns them off, which is how the parity
+/// tests compare against the original code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fixes {
+    /// Save the offsets file through a temporary file and fix up ownership
+    /// of that file only, without a shell (Q24, Q27). Python:
+    /// `Picrawler.SAFE_OFFSET_FILE`.
+    pub safe_offsets_file: bool,
+}
+
+impl Fixes {
+    /// Every fix off: the original behaviour, quirks included.
+    pub const ORIGINAL: Fixes = Fixes {
+        safe_offsets_file: false,
+    };
+}
+
+impl Default for Fixes {
+    fn default() -> Self {
+        Fixes {
+            safe_offsets_file: true,
+        }
+    }
+}
+
 /// Construction options (`Picrawler(pin_list, init_angles)` plus the
 /// offsets file, which Python takes from the class attribute
-/// `OFFSET_FILE`).
+/// `OFFSET_FILE`, and the fixes).
 #[derive(Clone, Debug)]
 pub struct Options {
     pub pin_list: Vec<i64>,
     pub init_angles: Option<Vec<Num>>,
     /// `None` means `~/.config/.picrawler.config`.
     pub offset_file: Option<String>,
+    pub fixes: Fixes,
 }
 
 impl Default for Options {
@@ -58,6 +85,7 @@ impl Default for Options {
             pin_list: PIN_LIST.to_vec(),
             init_angles: None,
             offset_file: None,
+            fixes: Fixes::default(),
         }
     }
 }
@@ -167,6 +195,7 @@ impl Picrawler {
             Some("picrawler"),
             opts.init_angles.as_deref(),
             None,
+            opts.fixes.safe_offsets_file,
         )?;
 
         let mut move_list = MoveList::new();

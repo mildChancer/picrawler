@@ -126,4 +126,4 @@ macro_rules! suites {
     };
 }
 
-suites!(pymath, kinematics, gaits, names, controller, robot, hat, filedb, fuzz);
+suites!(pymath, kinematics, gaits, names, controller, robot, hat, filedb, safefile, fuzz);
