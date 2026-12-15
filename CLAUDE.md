@@ -20,7 +20,7 @@ For development iteration:
 sudo pip3 uninstall picrawler --break -y && sudo pip3 install . --break --no-deps --no-build-isolation
 ```
 
-Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
+Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py` and `examples/voice_active_crawler.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
 
 ## Architecture
 
@@ -66,7 +66,7 @@ Defined in `MoveList`: `LENGTH_SIDE = 77` (body width), `X_DEFAULT = 45`, `Y_DEF
 
 Each conversation round: `before_listen` → wait for wake word → `on_wake` → record speech → `on_heard` → `before_think` → send to LLM → `parse_response` → `before_say` → TTS speaks → `after_say` → `on_finish_a_round`.
 
-`parse_response(text)` splits the LLM response on `ACTIONS: ` delimiter. Left side is the spoken reply, right side is comma-separated action names dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS.
+`parse_response(text)` splits the LLM response at the actions marker (`ACTIONS:` anywhere, or `Actions:`/`ACTION:`/`**ACTIONS:**` at a line start, since small local models drift from the format). Text before it and on later lines is spoken; the rest of the marker's line is comma-separated action names (`split_actions` lowercases, maps `_` to a space and drops quotes, brackets and punctuation; `none` means sit), dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS. `Picrawler` has no lock, so the main thread only moves the robot after `_wait_actions_done` (which waits for `task_done`, not an empty queue) or after `on_stop` has joined the action thread; an exception in one action is printed and the thread carries on. `after_say` is never called by SunFounder's `VoiceAssistant.main`; `on_finish_a_round` does the waiting and sitting.
 
 ### Supported actions
 

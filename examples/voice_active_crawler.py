@@ -3,6 +3,7 @@ from picrawler import Picrawler
 from picrawler.ai import AISetupError
 import time
 import queue
+import re
 import threading
 
 
@@ -94,19 +95,42 @@ class VoiceActiveCrawler(VoiceAssistant):
             print(f"\033[31mAI problem: {e}\033[m", flush=True)
             return self.AI_ERROR_REPLY
 
+    # Where the actions start: "ACTIONS:" anywhere, or "Actions:", "ACTION:",
+    # "**ACTIONS:**" and the like at the start of a line. Small local models
+    # rarely keep to the exact "ACTIONS: a, b" format.
+    ACTIONS_MARKER = re.compile(
+        r"^[ \t*_#>-]*actions?[ \t*_]*:|(?-i:\bACTIONS?)[ \t*_]*:",
+        re.IGNORECASE | re.MULTILINE)
+    # Words that mean "no action" (the robot sits).
+    NO_ACTION = {"", "none", "stop", "nothing", "no action", "n/a"}
+
+    @classmethod
+    def split_actions(cls, line):
+        """'Wave, push_up.' -> ['wave', 'push up']: split on commas, drop
+        quotes, brackets, markdown and end punctuation, lower case, '_' as
+        a space."""
+        actions = []
+        for part in line.split(","):
+            name = part.strip(" \t*\"'`[](){}.!;")
+            name = " ".join(name.replace("_", " ").lower().split())
+            if name not in cls.NO_ACTION:
+                actions.append(name)
+        return actions
+
     def parse_response(self, text):
-        result = text.strip().split('ACTIONS: ')
-
-        response_text = result[0].strip()
-        if len(result) > 1:
-            actions_str = result[1].strip()
-            if actions_str:
-                actions = [a.strip() for a in actions_str.split(', ')]
-            else:
-                actions = ['stop']
+        """Split the AI's reply into the words to say and the actions to do.
+        The actions are the rest of the line after the marker; any text on
+        later lines is still spoken."""
+        text = text.strip()
+        match = self.ACTIONS_MARKER.search(text)
+        if match is None:
+            response_text, actions_line = text, ""
         else:
-            actions = ['stop']
+            actions_line, _, rest = text[match.end():].partition("\n")
+            parts = (text[:match.start()].strip(), rest.strip())
+            response_text = "\n".join(p for p in parts if p)
 
+        actions = self.split_actions(actions_line) or ['stop']
         for action in actions:
             self.action_queue.put(action)
 
@@ -124,7 +148,15 @@ class VoiceActiveCrawler(VoiceAssistant):
         self.crawler.do_action("sit", speed=50)
 
     def on_stop(self):
+        # The action thread stops taking queued actions once this flag is
+        # off; let the running one finish, and only then sit: two threads
+        # must never move the robot at once.
         self._action_running = False
+        if self._action_thread is not None:
+            self._action_thread.join(timeout=10)
+            if self._action_thread.is_alive():
+                print("An action is still running; not sitting down.")
+                return
         self.crawler.do_action("sit", speed=50)
 
     # ── action dispatch ──────────────────────────────────────────────
@@ -133,17 +165,30 @@ class VoiceActiveCrawler(VoiceAssistant):
         while self._action_running:
             try:
                 action = self.action_queue.get(timeout=0.5)
-                if action == 'stop':
+            except queue.Empty:
+                continue
+            try:
+                if not self._action_running:
+                    pass  # stopping: skip it
+                elif action == 'stop':
                     self.crawler.do_action("sit", speed=50)
                 elif action in self.ACTION_MAP:
                     method_name, kwargs = self.ACTION_MAP[action]
                     getattr(self.crawler, method_name)(**kwargs)
                 else:
                     print(f"Unknown action: {action}")
-            except queue.Empty:
-                continue
+            except Exception as e:
+                # A servo or I2C error in one action must not end the action
+                # thread: the robot would then wait for it forever.
+                print(f"\033[31mAction '{action}' failed: {e}\033[m", flush=True)
+            finally:
+                self.action_queue.task_done()
 
     def _wait_actions_done(self):
-        while not self.action_queue.empty():
-            time.sleep(0.05)
-        time.sleep(0.1)
+        """Wait until every queued action has finished (not just been taken
+        off the queue), so the robot never gets two movements at once."""
+        q = self.action_queue
+        with q.all_tasks_done:
+            while (q.unfinished_tasks and self._action_thread is not None
+                   and self._action_thread.is_alive()):
+                q.all_tasks_done.wait(0.1)
