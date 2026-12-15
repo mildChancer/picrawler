@@ -74,7 +74,7 @@ Each section names the Python source it ports and the parity suites that prove i
 | 4 | Controller | `Picrawler.__init__`, `do_step`, `set_angle`, `do_action`, `add_action`, `do_single_leg`, `mix_step`, `current_step_*`, `cali_helper_web` | `crawler` | `controller`, `fuzz` | **done, parity green** |
 | 5 | Robot + offsets file | `robot_hat.Robot`, `robot_hat.fileDB` | `robot`, `filedb` | `robot`, `filedb` | **done, parity green** |
 | 6 | HAT driver | `robot_hat.Servo`, `PWM`, `I2C` (write dispatch, retry, address scan), `device.reset_mcu` | `hat`, `platform` | exact SMBus traces in every suite, `hat` (fault injection, scan outputs, GPIO tools) | **done, parity green** |
-| 6b | Linux backend | smbus2 ioctls, `i2cdetect`, `pinctrl` | `linux` (feature) | compiles and passes clippy; **unproven until run on a Pi** | written |
+| 6b | Linux backend | smbus2 ioctls, `i2cdetect`, `pinctrl` | `linux` (feature) | reviewed against smbus2, robot_hat and CPython 3.13; unit tests (`cargo test -p picrawler --features linux`); clippy clean for aarch64, armv7, armv6 (gnueabihf) and aarch64-musl; kernel struct layouts asserted at compile time; **unproven until run on a Pi** | written, reviewed |
 | 7 | Python bindings | public `Picrawler` API | `picrawler-py` (PyO3) | rerun the parity suites through the bindings | later |
 | 8 | Quirk fixes | §6 | opt-in `Fixes` flags | new expected outputs per fix | later |
 | 9 | Rust examples / CLI | `examples/*.py` motion examples | `examples/` | manual on hardware | later |
@@ -195,6 +195,7 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 | D12 | Pins are integer channels; robot_hat's `"P<n>"` strings and float channels are not accepted. |
 | D13 | The offsets file must be valid UTF-8 for `fileDB.set` (Python raises `UnicodeDecodeError`, Rust `Unsupported`); `get` falls back to the default in both. A NUL byte in its path is `Unsupported`. |
 | D14 | Gait frames and custom actions hold leg lists only; other Python objects inside a frame (tuples, numbers, dicts) are not representable. |
+| D15 | Linux backend: shell output, the user name or a `command_path` result that is not valid UTF-8 is `Unsupported` (Python raises `UnicodeDecodeError` or returns surrogates). The fire-and-forget `os.popen` sends the command's stdout to `/dev/null`; Python closes the dropped pipe, so a command that prints would get `SIGPIPE` there (the `sudo chmod`/`chown` it runs print nothing). |
 
 ## 8. Phases and status
 
@@ -202,7 +203,7 @@ decimal tie away from even (Rust's shortest-digit formatter); CPython rounds it 
 |---|---|---|
 | 0 | Plan, workspace, parity harness | done |
 | 1–6 | Sections 1–6 with parity suites green | done |
-| 6b | Linux backend: written + compiled; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | written, unproven |
+| 6b | Linux backend: written, reviewed, unit-tested and checked for the Pi targets; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | written, unproven |
 | 7 | PyO3 bindings: proxy list types that keep Python identity semantics; rerun parity through them | later |
 | 8 | Opt-in quirk fixes (§6), each with its own expected outputs | later |
 | 9 | Rust motion examples and CLI | later |
