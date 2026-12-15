@@ -20,7 +20,7 @@ For development iteration:
 sudo pip3 uninstall picrawler --break -y && sudo pip3 install . --break --no-deps --no-build-isolation
 ```
 
-No test suite, linter, or type-checker exists in this repo. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
+Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py`, `picrawler/offsets_file.py` and `examples/voice_active_crawler.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
 
 ## Architecture
 
@@ -29,6 +29,8 @@ picrawler/
   __init__.py          # Exports Picrawler class + __version__
   picrawler.py         # Core library (~650 lines)
   llm.py               # Re-exports LLM classes from robot_hat.llm
+  ai.py                # Provider-agnostic AI: local (Ollama / OpenAI-compatible) or Claude
+  offsets_file.py      # SafeFileDB: safe saving of the servo offsets file
   voice_assistant.py   # Re-exports VoiceAssistant from robot_hat.voice_assistant
   stt.py               # Re-exports STT from robot_hat.stt
   tts.py               # Re-exports TTS from robot_hat.tts
@@ -65,7 +67,7 @@ Defined in `MoveList`: `LENGTH_SIDE = 77` (body width), `X_DEFAULT = 45`, `Y_DEF
 
 Each conversation round: `before_listen` → wait for wake word → `on_wake` → record speech → `on_heard` → `before_think` → send to LLM → `parse_response` → `before_say` → TTS speaks → `after_say` → `on_finish_a_round`.
 
-`parse_response(text)` splits the LLM response on `ACTIONS: ` delimiter. Left side is the spoken reply, right side is comma-separated action names dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS.
+`parse_response(text)` splits the LLM response at the actions marker (`ACTIONS:` anywhere, or `Actions:`/`ACTION:`/`**ACTIONS:**` at a line start, since small local models drift from the format). Text before it and on later lines is spoken; the rest of the marker's line is comma-separated action names (`split_actions` lowercases, maps `_` to a space and drops quotes, brackets and punctuation; `none` means sit), dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS. `Picrawler` has no lock, so the main thread only moves the robot after `_wait_actions_done` (which waits for `task_done`, not an empty queue) or after `on_stop` has joined the action thread; an exception in one action is printed and the thread carries on. `after_say` is never called by SunFounder's `VoiceAssistant.main`; `on_finish_a_round` does the waiting and sitting.
 
 ### Supported actions
 
@@ -74,6 +76,18 @@ Each conversation round: `before_listen` → wait for wake word → `on_wake` �
 ### LLM backends
 
 Re-exported from `robot_hat.llm`: `OpenAI`, `Ollama`, `Doubao`, `DeepSeek`, `Gemini`, `Grok`, `Qwen`. Each takes provider-specific kwargs (api_key, model, ip for Ollama, etc.).
+
+### Choosing local AI or Claude (`picrawler/ai.py`)
+
+`load_settings(path)` reads `examples/ai_settings.py` (git-ignored; copy `examples/ai_settings_template.py`), `make_llm(settings)` builds the provider, and `llm.check()` fails early with a plain-language `AISetupError`. `PICRAWLER_AI=ollama|openai_compatible|claude` overrides the provider for one run.
+
+- `ollama` (default, `localhost`, `llama3.2:3b`) and `openai_compatible` (LM Studio, llama.cpp, vLLM via `LOCAL_BASE_URL`) wrap SunFounder's LLM classes. The wrappers keep the system instructions when history is trimmed (the base class drops them after `max_messages`; its Ollama class never trims) and drop the `think` field for OpenAI-style servers.
+- `claude` uses the official `anthropic` SDK (optional dependency `picrawler[claude]`), default model `claude-haiku-5-5`, `output_config.effort` from `CLAUDE_EFFORT` (default `low`), no sampling parameters. History holds text only (no thinking blocks), so trimming old turns is safe. Failed or refused turns are rolled back.
+- No automatic fallback: an unreachable local server is an error, never a switch to the paid API.
+- AI errors (unreachable server, HTTP error replies, a connection dropped mid-answer, refused key) all become `AISetupError` and roll back the failed turn. `VoiceActiveCrawler.think` catches `AISetupError`, prints it, speaks `AI_ERROR_REPLY` and keeps listening; SunFounder's `VoiceAssistant.run` would otherwise stop the program on the first error.
+- Local providers open a TCP connection (5 s timeout) before each request, so an asleep or offline AI computer fails fast with a reason instead of stalling. `diagnose(settings)` yields each step (name lookup, connect, server and model, test reply) for `examples/23_ai_connection_test.py`.
+
+Tests: `python3 -m pytest tests -q` (fake Ollama, OpenAI-style and Claude servers; needs `sunfounder_voice_assistant` and `anthropic`, no Pi).
 
 ## Running examples
 
@@ -97,14 +111,22 @@ sudo python3 examples/14_do_step.py          # Custom step control
 sudo python3 examples/15_stt.py              # Speech-to-text
 sudo python3 examples/16_tts.py              # Text-to-speech
 
-# Voice AI (17-19)
-sudo python3 examples/17_voice_active_crawler_gpt.py     # OpenAI GPT-4o
-sudo python3 examples/18_voice_active_crawler_ollama.py   # Local Ollama
-sudo python3 examples/19_voice_active_crawler_doubao.py   # Doubao (Chinese)
+# Voice AI (17-23)
+sudo python3 examples/17_online_llm_test.py              # Text chat with OpenAI
+sudo python3 examples/18_voice_active_crawler_gpt.py     # OpenAI GPT-4o
+sudo python3 examples/19_voice_active_crawler_doubao.py  # Doubao (Chinese)
+sudo python3 examples/20_voice_active_crawler_ollama.py  # Local Ollama
+sudo python3 examples/21_voice_active_crawler_ai.py      # Local AI or Claude, per ai_settings.py
+sudo python3 examples/22_ai_chat_test.py                 # Text chat to test ai_settings.py
+sudo python3 examples/23_ai_connection_test.py           # Step-by-step check of the AI connection
 ```
 
-Configure API keys in `examples/secret.py` before running LLM-based examples.
+`examples/remote_ai_setup.md` walks through running the model on a Windows PC (Lemonade) and reaching it from the Pi over Tailscale.
+
+Configure API keys in `examples/secret.py` before running examples 17-19. Examples 21-23 read `examples/ai_settings.py` instead.
 
 ## Calibration data
 
 Servo offset calibration is stored at `~/.config/.picrawler.config`. The file is read/written by `robot_hat.Robot` via the `db` parameter passed to `super().__init__()`.
+
+`Picrawler` makes `Robot.__init__` build `picrawler.offsets_file.SafeFileDB` instead of robot_hat's `fileDB` (same format and results). Saving writes a temporary file next to it, fsyncs and renames it, so a power cut or full SD card can't empty the file. The ownership fix-up changes the mode and owner of the offsets file itself, plus any folders it just created, with direct system calls (no `sudo chown -R` of `~/.config` through a shell; symbolic links are not followed). `Picrawler.SAFE_OFFSET_FILE = False` restores the original; the Rust parity harness uses that for every suite but `safefile`.

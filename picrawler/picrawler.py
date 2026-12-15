@@ -1,14 +1,38 @@
 from robot_hat import Robot, utils
+from .offsets_file import SafeFileDB
 
+import contextlib
 import os
 import time
 import math
+
+@contextlib.contextmanager
+def _safe_file_db():
+    """Make ``Robot.__init__`` build a ``SafeFileDB`` instead of
+    ``robot_hat.fileDB`` while a ``Picrawler`` is constructed."""
+    names = Robot.__init__.__globals__
+    if 'fileDB' not in names:
+        print('picrawler: this robot_hat version builds its offsets file differently; '
+              'using it unchanged')
+        yield
+        return
+    original = names['fileDB']
+    names['fileDB'] = SafeFileDB
+    try:
+        yield
+    finally:
+        names['fileDB'] = original
+
 
 class Picrawler(Robot):
     A = 48
     B = 78
     C = 33
     OFFSET_FILE = os.path.expanduser('~/.config/.picrawler.config')
+    # Save the offsets file safely and change the owner of that file only
+    # (picrawler/offsets_file.py). False uses robot_hat's own fileDB, as the
+    # Rust parity tests do.
+    SAFE_OFFSET_FILE = True
     PIN_LIST = [9, 10, 11, 3, 4, 5, 0, 1, 2, 6, 7, 8]
 
     def __init__(self, pin_list=PIN_LIST, init_angles=None):  
@@ -16,7 +40,11 @@ class Picrawler(Robot):
         utils.reset_mcu()
         time.sleep(0.2)
 
-        super().__init__(pin_list, db=self.OFFSET_FILE, name='picrawler', init_angles=init_angles)
+        if self.SAFE_OFFSET_FILE:
+            with _safe_file_db():
+                super().__init__(pin_list, db=self.OFFSET_FILE, name='picrawler', init_angles=init_angles)
+        else:
+            super().__init__(pin_list, db=self.OFFSET_FILE, name='picrawler', init_angles=init_angles)
 
         self.move_list = self.MoveList()
         self.move_list_add = {
