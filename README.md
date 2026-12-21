@@ -58,6 +58,34 @@ git clone --depth=1 https://github.com/sunfounder/picrawler.git
 sudo pip3 install ~/picrawler --break-system-packages
 ```
 
+#### Leaner copy on the Pi (optional)
+
+A full clone is fine: `pip3 install` only installs the `picrawler/` folder (about 120 KB), so
+the tests (`tests/`) and the Rust port (`rust/`) are never part of what the robot runs. They
+just take about 4 MB in `~/picrawler`.
+
+To leave them out of the folder as well, clone only what the robot needs: the library,
+the examples, the control app and the files at the top level (including `pyproject.toml`,
+which `pip3 install` needs). This uses git's sparse checkout (Raspberry Pi OS Bookworm or
+newer):
+
+```bash
+cd ~/
+git clone --depth=1 --filter=blob:none --sparse https://github.com/mildChancer/picrawler.git
+cd picrawler
+git sparse-checkout set picrawler examples picrawler-control
+sudo pip3 install ~/picrawler --break-system-packages
+```
+
+`git pull` updates it as usual and keeps skipping `tests/` and `rust/`. To slim down a full
+clone you already have, run the `git sparse-checkout set` line inside it. To get everything
+back:
+
+```bash
+cd ~/picrawler
+git sparse-checkout disable
+```
+
 ----------------------------------------------
 
 ## Examples
