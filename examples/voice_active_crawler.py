@@ -1,8 +1,26 @@
 from picrawler.voice_assistant import VoiceAssistant
 from picrawler import Picrawler
+import re
 import time
 import queue
 import threading
+
+
+class ActionStopped(Exception):
+    """Raised inside a running action to stop it early."""
+
+
+class StoppableCrawler(Picrawler):
+    """Picrawler whose current action can be stopped between two frames."""
+
+    def __init__(self, *args, **kwargs):
+        self.stop_event = threading.Event()
+        super().__init__(*args, **kwargs)
+
+    def do_step(self, *args, **kwargs):
+        if self.stop_event.is_set():
+            raise ActionStopped()
+        return super().do_step(*args, **kwargs)
 
 
 class VoiceActiveCrawler(VoiceAssistant):
@@ -22,6 +40,10 @@ class VoiceActiveCrawler(VoiceAssistant):
         "look up":      ("do_action", {"motion_name": "look_up", "step": 1, "speed": 60}),
         "look down":    ("do_action", {"motion_name": "look_down", "step": 1, "speed": 60}),
     }
+
+    # Separates the spoken reply from the action list. Lower case is only
+    # accepted at the start of a line, so normal speech is not cut off.
+    ACTIONS_PATTERN = re.compile(r'\**(?:\bACTIONS|(?im:^[ \t*]*actions))\**[ \t]*[:：]\**\s*')
 
     def __init__(self, *args, **kwargs):
         self.action_queue = queue.Queue()
@@ -54,7 +76,7 @@ class VoiceActiveCrawler(VoiceAssistant):
 
     def _init_crawler(self):
         try:
-            self.crawler = Picrawler()
+            self.crawler = StoppableCrawler()
             time.sleep(1)
         except Exception as e:
             raise RuntimeError(f"Failed to initialize Picrawler: {e}")
@@ -82,19 +104,18 @@ class VoiceActiveCrawler(VoiceAssistant):
         pass
 
     def parse_response(self, text):
-        result = text.strip().split('ACTIONS: ')
+        result = self.ACTIONS_PATTERN.split(text.strip(), maxsplit=1)
 
         response_text = result[0].strip()
+        actions = []
         if len(result) > 1:
-            actions_str = result[1].strip()
-            if actions_str:
-                actions = [a.strip() for a in actions_str.split(', ')]
-            else:
-                actions = ['stop']
-        else:
-            actions = ['stop']
+            for action in re.split(r'[,，、\n]', result[1]):
+                # "Push-up." / "push_up" / "[push up]" -> "push up"
+                action = re.sub(r'[\W_]+', ' ', action).strip().lower()
+                if action:
+                    actions.append(action)
 
-        for action in actions:
+        for action in actions or ['stop']:
             self.action_queue.put(action)
 
         return response_text
@@ -112,6 +133,11 @@ class VoiceActiveCrawler(VoiceAssistant):
 
     def on_stop(self):
         self._action_running = False
+        if self._action_thread is not None:
+            # Stop the current action first, so only one thread moves the servos
+            self.crawler.stop_event.set()
+            self._action_thread.join()
+            self.crawler.stop_event.clear()
         self.crawler.do_action("sit", speed=50)
 
     # ── action dispatch ──────────────────────────────────────────────
@@ -120,6 +146,9 @@ class VoiceActiveCrawler(VoiceAssistant):
         while self._action_running:
             try:
                 action = self.action_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
                 if action == 'stop':
                     self.crawler.do_action("sit", speed=50)
                 elif action in self.ACTION_MAP:
@@ -127,10 +156,15 @@ class VoiceActiveCrawler(VoiceAssistant):
                     getattr(self.crawler, method_name)(**kwargs)
                 else:
                     print(f"Unknown action: {action}")
-            except queue.Empty:
-                continue
+            except ActionStopped:
+                pass
+            except Exception as e:
+                # Keep the thread alive, one failed action must not block the rest
+                print(f"Action '{action}' failed: {e}")
+            finally:
+                self.action_queue.task_done()
 
     def _wait_actions_done(self):
-        while not self.action_queue.empty():
+        # unfinished_tasks also counts the action that is still running
+        while self.action_queue.unfinished_tasks > 0 and self._action_thread.is_alive():
             time.sleep(0.05)
-        time.sleep(0.1)

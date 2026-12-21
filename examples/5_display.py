@@ -2,8 +2,11 @@
 from vilib import Vilib
 from time import sleep, time, strftime, localtime
 import threading
+import os
+import sys
+import termios
+import tty
 from os import getlogin
-import readchar
 import cv2
 
 USERNAME = getlogin()
@@ -81,7 +84,6 @@ def object_show():
 
 def has_display():
     """Check if an X11/Wayland display is available."""
-    import os
     return bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
 
 
@@ -111,15 +113,24 @@ def open_local_preview():
     cv2.namedWindow("Vilib Preview (MJPG)", cv2.WINDOW_NORMAL)
     return cap
 
-def _display_refresh(cap, running):
-    """Refresh OpenCV preview window (only when display is available)."""
-    while running[0]:
-        if cap is not None:
-            ret, frame = cap.read()
-            if ret and frame is not None:
-                cv2.imshow("Vilib Preview (MJPG)", frame)
-                cv2.waitKey(1)
-        sleep(0.03)
+
+def read_terminal_key():
+    """
+    Read one key press from the terminal.
+    readchar.readkey() waits for more input after ESC, so ESC alone never returns.
+    Here a key arrives in one piece: ESC is 1 byte, arrow keys etc. are longer.
+    """
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        data = os.read(fd, 32).decode(errors='ignore')
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+    if not data or (data[0] == '\x1b' and len(data) > 1):
+        return None
+    return data[0].lower()
 
 
 def main():
@@ -130,26 +141,22 @@ def main():
     Vilib.display(local=False, web=True)
     print(MANUAL)
 
-    use_display = has_display()
     cap = open_local_preview()
-
-    running = [True]
-    if use_display and cap is not None:
-        display_thread = threading.Thread(target=_display_refresh, args=(cap, running), daemon=True)
-        display_thread.start()
 
     try:
         while True:
-            if use_display and cap is not None:
+            if cap is not None:
+                # Refresh the preview and read its keys in the same thread,
+                # each waitKey() call takes the pending key press
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    cv2.imshow("Vilib Preview (MJPG)", frame)
                 k = cv2.waitKey(1) & 0xFF
                 if k == 27:  # ESC
                     break
                 key = chr(k).lower() if k not in (255, 0) else None
             else:
-                try:
-                    key = readchar.readkey().lower()
-                except Exception:
-                    continue
+                key = read_terminal_key()
 
             if key is None:
                 continue
@@ -190,7 +197,6 @@ def main():
         print("\nQuit.")
 
     finally:
-        running[0] = False
         qr_code_flag = False
 
         try:
