@@ -7,7 +7,7 @@ Usage:
   pc.py pose <name> [--speed N]
   pc.py sensor distance
   pc.py sound play <file> [--volume N]
-  pc.py sound volume <0-100>
+  pc.py sound volume <0-100>          (system volume)
   pc.py sound music <file> [--volume N]
   pc.py sound stop
   pc.py calibrate
@@ -51,35 +51,46 @@ def cmd_sensor(args):
     from robot_hat import Pin, Ultrasonic
     sonar = Ultrasonic(Pin("D2"), Pin("D3"))
     d = sonar.read()
-    print(f"{d:.1f}" if d else "None")
+    # Negative values mean that no echo came back
+    print(f"{d:.1f}" if d and d > 0 else "None")
 
 
 def cmd_sound(args):
+    if args.sound_cmd == "volume":
+        from robot_hat import utils
+        volume = args.volume if args.volume is not None else args.file
+        try:
+            utils.set_volume(int(volume))
+        except (TypeError, ValueError):
+            sys.exit("usage: pc.py sound volume <0-100>")
+        return
+
     from robot_hat import Music
     music = Music()
     if args.sound_cmd == "play":
         music.sound_play(args.file, volume=args.volume)
-    elif args.sound_cmd == "volume":
-        music.music_set_volume(args.volume)
     elif args.sound_cmd == "music":
-        music.music_set_volume(args.volume or 20)
+        music.music_set_volume(20 if args.volume is None else args.volume)
         music.music_play(args.file)
     elif args.sound_cmd == "stop":
         music.music_stop()
 
 
 def cmd_calibrate(args):
-    """Run the PiCrawler calibration (servo zeroing)."""
-    sys.path.insert(0, os.path.expanduser("~/picrawler/examples"))
-    # Import and run calibration
-    from picrawler import Picrawler
-    from robot_hat import utils
-    utils.reset_mcu()
-    print("=== PiCrawler Calibration ===")
-    print("Connect via web browser and follow the UI.")
-    print("Starting calibration server...")
-    crawler = Picrawler()
-    crawler.cali_helper_web()  # interactive web calibration
+    """Run the interactive (keyboard) servo calibration example."""
+    import runpy
+    home = os.path.expanduser("~" + os.environ.get("SUDO_USER", ""))
+    candidates = [
+        # this script inside the picrawler repository
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."),
+        os.path.join(home, "picrawler"),
+    ]
+    for repo in candidates:
+        script = os.path.join(repo, "examples", "0_calibration.py")
+        if os.path.isfile(script):
+            runpy.run_path(script, run_name="__main__")
+            return
+    sys.exit("examples/0_calibration.py not found, clone picrawler to ~/picrawler first")
 
 
 def main():
@@ -112,7 +123,7 @@ def main():
     # sound
     sound_p = sub.add_parser("sound", help="Sound control")
     sound_p.add_argument("sound_cmd", choices=["play", "volume", "music", "stop"])
-    sound_p.add_argument("file", nargs="?", help="Sound file path")
+    sound_p.add_argument("file", nargs="?", help="Sound file path, or 0-100 for volume")
     sound_p.add_argument("--volume", type=int, default=None, help="Volume 0-100")
     sound_p.set_defaults(func=cmd_sound)
 

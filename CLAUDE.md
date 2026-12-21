@@ -33,17 +33,17 @@ picrawler/
   stt.py               # Re-exports STT from robot_hat.stt
   tts.py               # Re-exports TTS from robot_hat.tts
   version.py           # Version string (2.1.4)
-examples/              # Numbered demo scripts (0-19, matching online course)
+examples/              # Numbered demo scripts (0-20, matching online course)
   voice_active_crawler.py     # VoiceActiveCrawler class (base, not numbered)
-  secret.py                   # API keys (git-ignored)
+  secret.py                   # API keys (git-ignored, create it yourself)
 ```
 
 **`picrawler/picrawler.py`** — The single-file core:
 
 - **`Picrawler(Robot)`** — Main class, extends `robot_hat.Robot`. Drives 12 servos (3 per leg × 4 legs) via PWM pins defined in `PIN_LIST`.
   - `coord2polar(coord)` / `polar2coord(angles)` — Inverse and forward kinematics converting between Cartesian leg-tip coordinates (x,y,z) and servo angles (alpha/beta/gamma).
-  - `do_step(_step, speed)` — Execute one gait frame: either a list of 4 coordinate-tuples, or a named key into `self.step_list`.
-  - `do_action(motion_name, step, speed)` — Repeat a named MoveList action `step` times.
+  - `do_step(_step, speed)` — Execute one gait frame: either a list of 4 coordinate-tuples, or a named key into `self.step_list`. Returns the servo angles. `stand`/`sit` also update the tracked pose (`z_current`) and follow `stand_position`.
+  - `do_action(motion_name, step, speed)` — Repeat a named MoveList action `step` times. Names accept spaces or underscores.
   - `set_angle(angles_list, speed)` — Low-level servo angle write with limit clamping.
   - `cali_helper_web(leg, pos, enter)` — Per-leg calibration adjustment, persists offsets to `~/.config/.picrawler.config`.
 
@@ -65,7 +65,7 @@ Defined in `MoveList`: `LENGTH_SIDE = 77` (body width), `X_DEFAULT = 45`, `Y_DEF
 
 Each conversation round: `before_listen` → wait for wake word → `on_wake` → record speech → `on_heard` → `before_think` → send to LLM → `parse_response` → `before_say` → TTS speaks → `after_say` → `on_finish_a_round`.
 
-`parse_response(text)` splits the LLM response on `ACTIONS: ` delimiter. Left side is the spoken reply, right side is comma-separated action names dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS.
+`parse_response(text)` splits the LLM response on the `ACTIONS:` delimiter. Left side is the spoken reply, right side is comma-separated action names dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS.
 
 ### Supported actions
 
@@ -88,23 +88,24 @@ sudo python3 examples/3_sound_effect.py      # Sound effects
 sudo python3 examples/4_avoid.py             # Obstacle avoidance
 sudo python3 examples/5_display.py           # Camera display
 sudo python3 examples/7_bull_fight.py        # Bull fight game
-sudo python3 examples/9_preset_actions.py    # Pose demonstration
+sudo python3 examples/9_do_step.py           # Custom step control
 
 # Extended examples (14)
-sudo python3 examples/14_do_step.py          # Custom step control
+sudo python3 examples/14_preset_actions.py   # Pose demonstration
 
 # STT/TTS demos (15-16)
 sudo python3 examples/15_stt.py              # Speech-to-text
 sudo python3 examples/16_tts.py              # Text-to-speech
 
-# Voice AI (17-19)
-sudo python3 examples/17_voice_active_crawler_gpt.py     # OpenAI GPT-4o
-sudo python3 examples/18_voice_active_crawler_ollama.py   # Local Ollama
+# LLM and voice AI (17-20)
+sudo python3 examples/17_online_llm_test.py              # Text chat with an online LLM
+sudo python3 examples/18_voice_active_crawler_gpt.py      # OpenAI GPT
 sudo python3 examples/19_voice_active_crawler_doubao.py   # Doubao (Chinese)
+sudo python3 examples/20_voice_active_crawler_ollama.py   # Local Ollama
 ```
 
-Configure API keys in `examples/secret.py` before running LLM-based examples.
+Create `examples/secret.py` with `OPENAI_API_KEY` (17, 18) and/or `DOUBAO_API_KEY` (19) before running the online LLM examples.
 
 ## Calibration data
 
-Servo offset calibration is stored at `~/.config/.picrawler.config`. The file is read/written by `robot_hat.Robot` via the `db` parameter passed to `super().__init__()`.
+Servo offset calibration is stored at `~/.config/.picrawler.config` in the home of the user who runs the program, also under `sudo` (via `SUDO_USER`). A calibration that older versions saved in root's home is copied over on start. The file is read/written by `robot_hat.Robot` via the `db` parameter passed to `super().__init__()`.
