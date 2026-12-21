@@ -20,7 +20,7 @@ For development iteration:
 sudo pip3 uninstall picrawler --break -y && sudo pip3 install . --break --no-deps --no-build-isolation
 ```
 
-Tests: `python3 -m pytest tests -q` covers `picrawler/ai.py`, `picrawler/offsets_file.py` and `examples/voice_active_crawler.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
+Tests: `python3 -m pytest tests -q` covers `picrawler/picrawler.py` (with a stand-in for `robot_hat`), `picrawler/ai.py`, `picrawler/offsets_file.py` and `examples/voice_active_crawler.py` only; the Rust port has its own tests under `rust/`. No linter or type-checker is configured. Dependencies: `robot_hat` (installed separately from source, 2.5.x branch), `readchar`.
 
 ## Architecture
 
@@ -35,17 +35,17 @@ picrawler/
   stt.py               # Re-exports STT from robot_hat.stt
   tts.py               # Re-exports TTS from robot_hat.tts
   version.py           # Version string (2.1.4)
-examples/              # Numbered demo scripts (0-19, matching online course)
+examples/              # Numbered demo scripts (0-23; 0-20 matching online course)
   voice_active_crawler.py     # VoiceActiveCrawler class (base, not numbered)
-  secret.py                   # API keys (git-ignored)
+  secret.py                   # API keys (git-ignored, create it yourself)
 ```
 
 **`picrawler/picrawler.py`** — The single-file core:
 
 - **`Picrawler(Robot)`** — Main class, extends `robot_hat.Robot`. Drives 12 servos (3 per leg × 4 legs) via PWM pins defined in `PIN_LIST`.
   - `coord2polar(coord)` / `polar2coord(angles)` — Inverse and forward kinematics converting between Cartesian leg-tip coordinates (x,y,z) and servo angles (alpha/beta/gamma).
-  - `do_step(_step, speed)` — Execute one gait frame: either a list of 4 coordinate-tuples, or a named key into `self.step_list`.
-  - `do_action(motion_name, step, speed)` — Repeat a named MoveList action `step` times.
+  - `do_step(_step, speed)` — Execute one gait frame: either a list of 4 coordinate-tuples, or a named key into `self.step_list`. Returns the servo angles. `stand`/`sit` also update the tracked pose (`z_current`) and follow `stand_position`.
+  - `do_action(motion_name, step, speed)` — Repeat a named MoveList action `step` times. Names accept spaces or underscores.
   - `set_angle(angles_list, speed)` — Low-level servo angle write with limit clamping.
   - `cali_helper_web(leg, pos, enter)` — Per-leg calibration adjustment, persists offsets to `~/.config/.picrawler.config`.
 
@@ -67,7 +67,7 @@ Defined in `MoveList`: `LENGTH_SIDE = 77` (body width), `X_DEFAULT = 45`, `Y_DEF
 
 Each conversation round: `before_listen` → wait for wake word → `on_wake` → record speech → `on_heard` → `before_think` → send to LLM → `parse_response` → `before_say` → TTS speaks → `after_say` → `on_finish_a_round`.
 
-`parse_response(text)` splits the LLM response at the actions marker (`ACTIONS:` anywhere, or `Actions:`/`ACTION:`/`**ACTIONS:**` at a line start, since small local models drift from the format). Text before it and on later lines is spoken; the rest of the marker's line is comma-separated action names (`split_actions` lowercases, maps `_` to a space and drops quotes, brackets and punctuation; `none` means sit), dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS. `Picrawler` has no lock, so the main thread only moves the robot after `_wait_actions_done` (which waits for `task_done`, not an empty queue) or after `on_stop` has joined the action thread; an exception in one action is printed and the thread carries on. `after_say` is never called by SunFounder's `VoiceAssistant.main`; `on_finish_a_round` does the waiting and sitting.
+`parse_response(text)` splits the LLM response at the actions marker (`ACTIONS:` anywhere, or `Actions:`/`ACTION:`/`**ACTIONS:**` at a line start, since small local models drift from the format). Text before it and on later lines is spoken; the rest of the marker's line is comma-separated action names (`split_actions` lowercases, turns `_`, `-` and other punctuation into spaces; `none` means sit); if that line is empty, the lines below it are used as long as they hold only known actions. They are dispatched to `Picrawler.do_action()`. Actions run on a background thread so they don't block TTS. `Picrawler` has no lock, so the main thread only moves the robot after `_wait_actions_done` (which waits for `task_done`, not an empty queue) or after `on_stop` has stopped the running action between two frames (`StoppableCrawler`) and joined the action thread; an exception in one action is printed and the thread carries on. `after_say` is never called by SunFounder's `VoiceAssistant.main`; `on_finish_a_round` does the waiting and sitting.
 
 ### Supported actions
 
@@ -102,10 +102,10 @@ sudo python3 examples/3_sound_effect.py      # Sound effects
 sudo python3 examples/4_avoid.py             # Obstacle avoidance
 sudo python3 examples/5_display.py           # Camera display
 sudo python3 examples/7_bull_fight.py        # Bull fight game
-sudo python3 examples/9_preset_actions.py    # Pose demonstration
+sudo python3 examples/9_do_step.py           # Custom step control
 
 # Extended examples (14)
-sudo python3 examples/14_do_step.py          # Custom step control
+sudo python3 examples/14_preset_actions.py   # Pose demonstration
 
 # STT/TTS demos (15-16)
 sudo python3 examples/15_stt.py              # Speech-to-text
@@ -123,10 +123,14 @@ sudo python3 examples/23_ai_connection_test.py           # Step-by-step check of
 
 `examples/remote_ai_setup.md` walks through running the model on a Windows PC (Lemonade) and reaching it from the Pi over Tailscale.
 
-Configure API keys in `examples/secret.py` before running examples 17-19. Examples 21-23 read `examples/ai_settings.py` instead.
+Create `examples/secret.py` with `OPENAI_API_KEY` (17, 18) and/or `DOUBAO_API_KEY` (19) before running examples 17-19. Examples 21-23 read `examples/ai_settings.py` instead.
 
 ## Calibration data
 
-Servo offset calibration is stored at `~/.config/.picrawler.config`. The file is read/written by `robot_hat.Robot` via the `db` parameter passed to `super().__init__()`.
+Servo offset calibration is stored at `~/.config/.picrawler.config` in the home of the user who runs the program, also under `sudo` (via `SUDO_USER`). A calibration that older versions saved in root's home is copied over on start (`offsets_file.migrate_offsets`; not when `OFFSET_FILE` is set to another path). The file is read/written by `robot_hat.Robot` via the `db` parameter passed to `super().__init__()`.
 
-`Picrawler` makes `Robot.__init__` build `picrawler.offsets_file.SafeFileDB` instead of robot_hat's `fileDB` (same format and results). Saving writes a temporary file next to it, fsyncs and renames it, so a power cut or full SD card can't empty the file. The ownership fix-up changes the mode and owner of the offsets file itself, plus any folders it just created, with direct system calls (no `sudo chown -R` of `~/.config` through a shell; symbolic links are not followed). `Picrawler.SAFE_OFFSET_FILE = False` restores the original; the Rust parity harness uses that for every suite but `safefile`.
+`Picrawler` makes `Robot.__init__` build `picrawler.offsets_file.SafeFileDB` instead of robot_hat's `fileDB` (same format and results). Saving writes a temporary file next to it, fsyncs and renames it, so a power cut or full SD card can't empty the file. The ownership fix-up changes the mode and owner of the offsets file itself, plus any folders it just created, with direct system calls (no `sudo chown -R` of `~/.config` through a shell; symbolic links are not followed). `Picrawler.SAFE_OFFSET_FILE = False` restores the original.
+
+## Rust port and the Python it is compared with
+
+The Rust port reproduces the original Python, quirks included, so its parity harness runs `rust/parity/reference/picrawler.py`, a frozen copy from before the gait and calibration fixes, not `picrawler/picrawler.py`. Don't edit the copy. `tests/test_picrawler.py` compares the current library with it. The fixes are not in the Rust port yet (rust/PLAN.md, phase 8).

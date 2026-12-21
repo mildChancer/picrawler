@@ -25,6 +25,7 @@ def _alarm_handler(signum, frame):
 signal.signal(signal.SIGALRM, _alarm_handler)
 
 # Read distance once with timeout protection
+# Returns None if the read failed, a negative value if no echo came back
 def safe_read_once(timeout_s=1):
     try:
         signal.alarm(timeout_s)
@@ -39,16 +40,21 @@ def safe_read_once(timeout_s=1):
         return None
 
 # Read multiple times and return median value (anti-noise)
+# Returns infinity if nothing is in range, None if every read failed
 def read_distance_filtered(n=5, gap=0.03, timeout_s=1):
     vals = []
+    no_echo = False
     for _ in range(n):
         d = safe_read_once(timeout_s=timeout_s)
-        if d is not None and d > 0:
-            vals.append(d)
+        if d is not None:
+            if d > 0:
+                vals.append(d)
+            else:
+                no_echo = True
         time.sleep(gap)
 
     if not vals:
-        return None
+        return float('inf') if no_echo else None
 
     vals.sort()
     return vals[len(vals)//2]  # Median filter

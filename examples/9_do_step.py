@@ -10,7 +10,8 @@ crawler = Picrawler()
 new_step = [[45, 45, -75], [45, 0, -75], [45, 0, -30], [45, 45, -75]]
 
 # Get the default stand step from the move list
-stand_step = crawler.move_list['stand'][0]
+# "stand" rises in several frames, the last one is the standing pose
+stand_step = crawler.move_list['stand'][-1]
 
 
 def main():

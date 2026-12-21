@@ -181,6 +181,36 @@ def replace_text(path, text):
     _fsync_dir(folder)
 
 
+def _has_offsets(path, key):
+    try:
+        with open(path) as f:
+            return any(line.split('=')[0].strip() == key for line in f)
+    except (OSError, ValueError):       # ValueError: not valid text
+        return False
+
+
+def migrate_offsets(old, new, key, owner):
+    """Copy the offsets file ``old`` to ``new``, unless ``old`` holds no
+    ``key`` or ``new`` holds a more recent one. Nothing is copied halfway:
+    until the copy is complete, ``new`` has no ``key`` (or its old content),
+    so an interrupted copy is done again on the next start. The file and the
+    folders created for it are given to ``owner``."""
+    if os.path.abspath(old) == os.path.abspath(new) or not _has_offsets(old, key):
+        return
+    if _has_offsets(new, key) and os.path.getmtime(new) >= os.path.getmtime(old):
+        return
+    with open(old) as f:
+        text = f.read()
+    folder = os.path.dirname(new)
+    created = [] if os.path.isdir(folder) else _makedirs(folder, 0o754)
+    try:
+        open(new, 'a').close()          # replace_text needs an existing file
+        replace_text(new, text)
+    finally:
+        fix_owner(new, '774', owner, created)
+    print(f'Calibration data copied from {old} to {new}')
+
+
 class SafeFileDB(object):
     """``robot_hat.fileDB`` with a safe ``set`` and a narrow ownership fix-up
     (see the module docstring). Reading is unchanged."""

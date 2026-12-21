@@ -12,11 +12,11 @@ metadata:
       - id: picrawler
         kind: shell
         cmd: |
-          cd ~ && git clone https://github.com/sunfounder/picrawler.git --depth 1 && cd picrawler && sudo python3 setup.py install
+          cd ~ && git clone https://github.com/sunfounder/picrawler.git --depth 1 && sudo pip3 install ~/picrawler --break-system-packages
       - id: robot-hat
         kind: shell
         cmd: |
-          cd ~ && git clone -b v2.0 https://github.com/sunfounder/robot-hat.git --depth 1 && cd robot-hat && sudo python3 install.py
+          cd ~ && git clone -b 2.5.x https://github.com/sunfounder/robot-hat.git --depth 1 && cd robot-hat && sudo python3 install.py
       - id: vilib
         kind: shell
         cmd: |
@@ -99,7 +99,7 @@ sleep(1.0)
 from robot_hat import Pin, Ultrasonic
 s = Ultrasonic(Pin("D2"), Pin("D3"))
 d = s.read()
-print(f"{d:.1f}" if d else "None")
+print(f"{d:.1f}" if d and d > 0 else "None")  # None: nothing in range
 ```
 
 Parse `stdout` from exec output to get the distance value.
@@ -119,7 +119,7 @@ Other available sound effects: `sign.wav`, `talk3.wav`. Music files are in `/hom
 
 ```python
 from vilib import Vilib
-from time import strftime, localtime
+from time import sleep, strftime, localtime
 Vilib.camera_start(vflip=False, hflip=False)
 Vilib.display(local=True, web=True)
 sleep(1)
@@ -171,7 +171,7 @@ See `references/api.md` for all available methods:
 - `mix_step(base, leg, coodinate)` — create custom poses
 - `add_action(name, steps)` — register custom multi-step action
 - `move_list` keys: forward, backward, turn_left, turn_right, turn_left_angle, turn_right_angle, push_up, wave, look_left, look_right, look_up, look_down, dance
-- `Vilib` gesture/traffic_sign/QR code detection
+- `Vilib` traffic sign/QR code detection
 - `Music` TTS and background music
 
 ## Helper Script (Optional)

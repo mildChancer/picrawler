@@ -1,10 +1,28 @@
 from robot_hat import Robot, utils
-from .offsets_file import SafeFileDB
+from .offsets_file import SafeFileDB, migrate_offsets
 
 import contextlib
 import os
+import pwd
 import time
 import math
+
+OFFSET_KEY = 'picrawler_servo_offset_list'
+
+
+def _user_home():
+    """Home of the user who started the program, even when run through sudo."""
+    user = os.environ.get('SUDO_USER')
+    if user and os.geteuid() == 0:
+        try:
+            return pwd.getpwnam(user).pw_dir
+        except KeyError:
+            pass
+    return os.path.expanduser('~')
+
+
+DEFAULT_OFFSET_FILE = os.path.join(_user_home(), '.config', '.picrawler.config')
+
 
 @contextlib.contextmanager
 def _safe_file_db():
@@ -28,17 +46,23 @@ class Picrawler(Robot):
     A = 48
     B = 78
     C = 33
-    OFFSET_FILE = os.path.expanduser('~/.config/.picrawler.config')
+    OFFSET_FILE = DEFAULT_OFFSET_FILE
     # Save the offsets file safely and change the owner of that file only
-    # (picrawler/offsets_file.py). False uses robot_hat's own fileDB, as the
-    # Rust parity tests do.
+    # (picrawler/offsets_file.py). False uses robot_hat's own fileDB.
     SAFE_OFFSET_FILE = True
     PIN_LIST = [9, 10, 11, 3, 4, 5, 0, 1, 2, 6, 7, 8]
+    # Actions that end with the supporting and lifting legs swapped
+    GAIT_LIST = ["forward", "backward", "turn left", "turn right", "turn left angle", "turn right angle"]
 
     def __init__(self, pin_list=PIN_LIST, init_angles=None):  
 
         utils.reset_mcu()
         time.sleep(0.2)
+
+        if self.OFFSET_FILE == DEFAULT_OFFSET_FILE:
+            # Older versions run with sudo saved the calibration in root's home
+            migrate_offsets(os.path.expanduser('~/.config/.picrawler.config'), self.OFFSET_FILE,
+                            OFFSET_KEY, os.environ.get('SUDO_USER'))
 
         if self.SAFE_OFFSET_FILE:
             with _safe_file_db():
@@ -152,22 +176,21 @@ class Picrawler(Robot):
         return limit_flag,[alpha,beta,gamma]
 
     def do_action(self, motion_name, step=1, speed=50):
-        try:
-            for _ in range(step): # times
-                self.move_list.stand_position = self.stand_position
-                if motion_name in ["forward", "backward", "turn left", "turn right", "turn left angle", "turn right angle"]:
-                    self.stand_position = self.stand_position + 1 & 1
-                action = self.move_list[motion_name]
-                for _step in action: # spyder motion
-                    self.do_step(_step, speed=speed)
-        except AttributeError:
+        # Preset gaits can be written with spaces or underscores
+        is_gait = str(motion_name).replace('_', ' ') in self.GAIT_LIST
+        for _ in range(step): # times
+            self.move_list.stand_position = self.stand_position
+            if is_gait:
+                self.stand_position = self.stand_position + 1 & 1
             try:
-                for _ in range(step):
-                    action_add = self.move_list_add[motion_name]
-                    for _step in action_add:
-                        self.do_step(_step, speed=speed) 
+                action = self.move_list[motion_name]
             except KeyError:
+                action = self.move_list_add.get(motion_name)
+            if action is None:
                 print("No such action")
+                return
+            for _step in action: # spyder motion
+                self.do_step(_step, speed=speed)
 
     def set_angle(self, angles_list, speed=50, israise=False):
         translate_list = []
@@ -191,34 +214,46 @@ class Picrawler(Robot):
                 except Exception as e:
                     print('re : %s'%e)
         else:
-            self.current_coord = list.copy(self.coord_temp)
+            self.current_coord = [list(coord) for coord in self.coord_temp]
 
         self.servo_move(translate_list, speed)  
         return list.copy(translate_list)
 
     def do_step(self, _step, speed=50, israise=False):
+        """
+        Move to one frame (a list of 4 coordinates), or through a named pose.
+
+        :return: servo angles of the last frame, None if _step is invalid
+        """
         if isinstance(_step, str):
-            if _step in self.step_list.keys():
-                for one_step in self.step_list[_step]:
-                    angles_temp = []
-                    for coord in one_step: # each servo motion    
-                        alpha, beta, gamma = self.coord2polar(coord)
-                        angles_temp.append([beta, alpha, gamma])
-                    self.coord_temp = list.copy(one_step)
-                    self.set_angle(angles_temp, speed, israise)
-            else:
+            if _step not in self.step_list:
                 print("The name of gait is not in the default gait dictionary")
+                return
+            frames = self.step_list[_step]
+            if _step in ("stand", "sit"):
+                # Keep the gait state in line with the pose, so that the next
+                # action knows where the legs are
+                if self.stand_position == 1:
+                    frames = [[f[1], f[0], f[3], f[2]] for f in frames]
+                if _step == "stand":
+                    self.move_list.z_current = self.move_list.Z_DEFAULT
+                else:
+                    self.move_list.z_current = self.move_list.Z_UP
         elif isinstance(_step, list):
-            angles_temp = []
-            for coord in _step: # each servo motion    
-                alpha, beta, gamma = self.coord2polar(coord)
-                angles_temp.append([beta, alpha, gamma])
-            self.coord_temp = list.copy(_step)
-            self.set_angle(angles_temp, speed, israise)
+            frames = [_step]
         else:
             print("The \"_step\" parameter is wrong.")
             return
 
+        result = None
+        for frame in frames:
+            angles_temp = []
+            for coord in frame: # each servo motion
+                alpha, beta, gamma = self.coord2polar(coord)
+                angles_temp.append([beta, alpha, gamma])
+            self.coord_temp = [list(coord) for coord in frame]
+            result = self.set_angle(angles_temp, speed, israise)
+        return result
 
     def current_step_all_leg_angle(self):
         return list.copy(self.servo_positions)
@@ -235,9 +270,6 @@ class Picrawler(Robot):
         for coord in cali_coord: # each servo motion
             alpha, beta, gamma = self.coord2polar(coord)
             cali_position += [beta, alpha, gamma]
-
-        cali_position = [cali_position[i] + self.offset[i] for i in range(12)]
-        # print("cali_position:",cali_position)
 
         positive_list = [
             [1, -1, -1, 1, 1, -1],
@@ -266,7 +298,7 @@ class Picrawler(Robot):
             coord[1] = max(-20, min(20, coord[1]))
             coord[2] = max(-50, min(-10, coord[2]))
         self.do_step(self.current_coord, speed=100)
-        current_position = list.copy(self.do_step(self.current_coord, speed=100))
+        current_position = self.do_step(self.current_coord, speed=100)
         # print('current_position: %s'%current_position)
         if enter == 1:
             tmp = [current_position[i] - cali_position[i] + offset[i] for i in range(len(current_position))]
@@ -312,7 +344,10 @@ class Picrawler(Robot):
             self.angle = 30
    
         def __getitem__(self, item):
-            return eval("self.%s"%item.replace(" ", "_"))
+            name = str(item).replace(" ", "_")
+            if isinstance(getattr(type(self), name, None), property):
+                return getattr(self, name)
+            return super().__getitem__(item)
         
         def turn_angle_coord(self, angle):
             a = math.atan(self.Y_DEFAULT/(self.X_DEFAULT+self.LENGTH_SIDE/2))
@@ -500,9 +535,9 @@ class Picrawler(Robot):
         def turn_right(self):
             return [
                 [[self.X_DEFAULT, self.Y_DEFAULT, self.z_current],[self.X_TURN, self.Y_START,self.Z_UP],[self.X_DEFAULT, self.Y_START, self.z_current],[self.X_DEFAULT, self.Y_DEFAULT, self.z_current]],
-                [[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X0, self.TURN_Y0, self.Z_UP],[self.TURN_X1, self.TURN_Y1, self.z_current],[self.TURN_X1, self.TURN_X1, self.z_current]],
-                [[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current],[self.TURN_X1, self.TURN_X1, self.z_current]],
-                [[self.TURN_X0, self.TURN_Y0, self.Z_UP],[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current],[self.TURN_X1, self.TURN_X1, self.z_current]],
+                [[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X0, self.TURN_Y0, self.Z_UP],[self.TURN_X1, self.TURN_Y1, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current]],
+                [[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current]],
+                [[self.TURN_X0, self.TURN_Y0, self.Z_UP],[self.TURN_X0, self.TURN_Y0, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current],[self.TURN_X1, self.TURN_Y1, self.z_current]],
                 [[self.X_TURN, self.Y_START, self.Z_UP],[self.X_DEFAULT, self.Y_DEFAULT, self.z_current],[self.X_DEFAULT, self.Y_DEFAULT, self.z_current],[self.X_DEFAULT, self.Y_START, self.z_current]],
                 [[self.X_DEFAULT, self.Y_START, self.z_current],[self.X_DEFAULT, self.Y_DEFAULT, self.z_current],[self.X_DEFAULT, self.Y_DEFAULT, self.z_current],[self.X_DEFAULT, self.Y_START, self.z_current]],
                 
@@ -700,13 +735,13 @@ class Picrawler(Robot):
         return list.copy(self.current_coord[leg])
         
     def current_step_all_leg_value(self):
-        return list.copy(self.current_coord)
+        return [list(coord) for coord in self.current_coord]
 
     def mix_step(self,basic_step,leg,coodinate=[50,50,-33]):
         # Pay attention to adding list(), otherwise the address pointer is returned
-        new_step = list(basic_step)
-        new_step[leg] = coodinate
-        return list(new_step)
+        new_step = [list(coord) for coord in basic_step]
+        new_step[leg] = list(coodinate)
+        return new_step
 
   
     

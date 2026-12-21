@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import errno
 import hashlib
+import importlib.util
 import io
 import json
 import math
@@ -32,8 +33,9 @@ UMASK = 0o022
 
 REAL_STDOUT = sys.stdout
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+REFERENCE = os.path.join(REPO, 'rust', 'parity', 'reference', 'picrawler.py')
 if REPO not in sys.path:
-    sys.path.insert(0, REPO)  # test this checkout's picrawler package
+    sys.path.insert(0, REPO)  # this checkout's picrawler package
 
 
 def import_targets():
@@ -55,7 +57,13 @@ def import_targets():
             import robot_hat.pwm
             import robot_hat.robot
             import robot_hat.utils
-            import picrawler.picrawler as pc
+            import picrawler
+            # The original Python, before the library's own fixes. Loaded as
+            # part of the package, so it uses this checkout's offsets_file.
+            spec = importlib.util.spec_from_file_location('picrawler.reference', REFERENCE)
+            pc = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = pc
+            spec.loader.exec_module(pc)
     finally:
         os.listdir = real_listdir
     return robot_hat, pc

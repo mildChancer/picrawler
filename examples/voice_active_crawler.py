@@ -7,6 +7,23 @@ import re
 import threading
 
 
+class ActionStopped(Exception):
+    """Raised inside a running action to stop it early."""
+
+
+class StoppableCrawler(Picrawler):
+    """Picrawler whose current action can be stopped between two frames."""
+
+    def __init__(self, *args, **kwargs):
+        self.stop_event = threading.Event()
+        super().__init__(*args, **kwargs)
+
+    def do_step(self, *args, **kwargs):
+        if self.stop_event.is_set():
+            raise ActionStopped()
+        return super().do_step(*args, **kwargs)
+
+
 class VoiceActiveCrawler(VoiceAssistant):
 
     ACTION_MAP = {
@@ -56,7 +73,7 @@ class VoiceActiveCrawler(VoiceAssistant):
 
     def _init_crawler(self):
         try:
-            self.crawler = Picrawler()
+            self.crawler = StoppableCrawler()
             time.sleep(1)
         except Exception as e:
             raise RuntimeError(f"Failed to initialize Picrawler: {e}")
@@ -99,34 +116,51 @@ class VoiceActiveCrawler(VoiceAssistant):
     # "**ACTIONS:**" and the like at the start of a line. Small local models
     # rarely keep to the exact "ACTIONS: a, b" format.
     ACTIONS_MARKER = re.compile(
-        r"^[ \t*_#>-]*actions?[ \t*_]*:|(?-i:\bACTIONS?)[ \t*_]*:",
+        r"^[ \t*_#>-]*actions?[ \t*_]*[:：]|(?-i:\bACTIONS?)[ \t*_]*[:：]",
         re.IGNORECASE | re.MULTILINE)
     # Words that mean "no action" (the robot sits).
-    NO_ACTION = {"", "none", "stop", "nothing", "no action", "n/a"}
+    NO_ACTION = {"", "none", "stop", "nothing", "no action", "n a"}
 
     @classmethod
     def split_actions(cls, line):
-        """'Wave, push_up.' -> ['wave', 'push up']: split on commas, drop
-        quotes, brackets, markdown and end punctuation, lower case, '_' as
-        a space."""
+        """'Wave, push_up.' -> ['wave', 'push up']: split on commas (also
+        Chinese ones), lower case, everything but letters and digits as a
+        space ('push-up', '[push_up]' and '- push up' are all 'push up')."""
         actions = []
-        for part in line.split(","):
-            name = part.strip(" \t*\"'`[](){}.!;")
-            name = " ".join(name.replace("_", " ").lower().split())
+        for part in re.split(r"[,，、]", line):
+            name = re.sub(r"[\W_]+", " ", part).strip().lower()
             if name not in cls.NO_ACTION:
                 actions.append(name)
         return actions
 
+    @classmethod
+    def _actions_below(cls, text):
+        """Take the leading lines that hold only known actions off `text`:
+        ('wave, dance', the remaining text)."""
+        found = []
+        lines = text.split("\n")
+        while lines:
+            names = cls.split_actions(lines[0])
+            if lines[0].strip() and not (names and all(n in cls.ACTION_MAP for n in names)):
+                break
+            found += names
+            lines.pop(0)
+        return ", ".join(found), "\n".join(lines)
+
     def parse_response(self, text):
         """Split the AI's reply into the words to say and the actions to do.
         The actions are the rest of the line after the marker; any text on
-        later lines is still spoken."""
+        later lines is still spoken. If nothing follows the marker on its
+        line, the lines below it are the actions as long as they hold only
+        known ones."""
         text = text.strip()
         match = self.ACTIONS_MARKER.search(text)
         if match is None:
             response_text, actions_line = text, ""
         else:
             actions_line, _, rest = text[match.end():].partition("\n")
+            if not re.sub(r"[\W_]+", "", actions_line):
+                actions_line, rest = self._actions_below(rest)
             parts = (text[:match.start()].strip(), rest.strip())
             response_text = "\n".join(p for p in parts if p)
 
@@ -149,14 +183,16 @@ class VoiceActiveCrawler(VoiceAssistant):
 
     def on_stop(self):
         # The action thread stops taking queued actions once this flag is
-        # off; let the running one finish, and only then sit: two threads
-        # must never move the robot at once.
+        # off, and stop_event ends the running one before its next frame.
+        # Only then sit: two threads must never move the robot at once.
         self._action_running = False
         if self._action_thread is not None:
+            self.crawler.stop_event.set()
             self._action_thread.join(timeout=10)
             if self._action_thread.is_alive():
                 print("An action is still running; not sitting down.")
                 return
+            self.crawler.stop_event.clear()
         self.crawler.do_action("sit", speed=50)
 
     # ── action dispatch ──────────────────────────────────────────────
@@ -177,6 +213,8 @@ class VoiceActiveCrawler(VoiceAssistant):
                     getattr(self.crawler, method_name)(**kwargs)
                 else:
                     print(f"Unknown action: {action}")
+            except ActionStopped:
+                pass
             except Exception as e:
                 # A servo or I2C error in one action must not end the action
                 # thread: the robot would then wait for it forever.

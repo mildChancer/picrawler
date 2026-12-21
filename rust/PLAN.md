@@ -11,7 +11,7 @@ purpose, and what is done. Update the status tables in the same commit as the wo
 | Scope | Motion core **and** servo driver: kinematics, gait tables, action state machine, servo interpolation, offsets file, Robot HAT PWM-over-I2C driver, MCU reset. Voice/LLM/TTS/STT, sound, camera stay in Python. |
 | Interface | Native Rust crate now; PyO3 bindings with the same `Picrawler` API later (phase 7) so the examples run unchanged. |
 | Fidelity | **Match Python 2.1.4 + robot_hat 2.5.x exactly**, quirks included. Every quirk is listed in §6 with a later, opt-in fix. `eval()` name lookup is replaced by an explicit table with identical results for valid names (§7). |
-| Reference | `picrawler/picrawler.py` (this repo) and `robot_hat` 2.5.x as installed by the cloud setup script, on CPython 3.13 with glibc libm. |
+| Reference | `rust/parity/reference/picrawler.py`, a frozen copy of `picrawler/picrawler.py` from before that library's own gait and calibration fixes (plus the `SAFE_OFFSET_FILE` hook, off in every suite but `safefile`), and `robot_hat` 2.5.x as installed by the cloud setup script, on CPython 3.13 with glibc libm. |
 | Location | Cargo workspace in `rust/` of this repo. |
 
 ## 2. Architecture
@@ -101,7 +101,7 @@ caller holds, snapshot). Both oracles run it from a fresh process state and must
    **aliasing structure** (which leg lists are the same object).
 6. **Offsets file**: exact bytes, plus created directories.
 
-Python side: `py_oracle.py` imports the real `picrawler` (this checkout) and `robot_hat` and
+Python side: `py_oracle.py` imports the reference `picrawler.py` (see §1), this checkout's `offsets_file.py` and the real `robot_hat`, and
 fakes only the lowest layer: the `SMBus` object, `command_exists`/`command_path`/`run_command`,
 `os.popen`, `time.sleep`/`time.time`, `robot_hat.robot.User` and stdout. Nothing above that is
 touched. Both oracles use the real file system for the offsets file, in a private directory per
@@ -253,7 +253,7 @@ name the temporary file differ between the two (its random part).
 | 1–6 | Sections 1–6 with parity suites green | done |
 | 6b | Linux backend: written, reviewed, unit-tested and checked for the Pi targets; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | written, unproven |
 | 7 | PyO3 bindings: proxy list types that keep Python identity semantics; rerun parity through them | later |
-| 8 | Quirk fixes (§6), on by default, each with its own expected outputs: Q24 + Q27 (safe offsets file) done in Python and Rust | in progress |
+| 8 | Quirk fixes (§6), on by default, each with its own expected outputs: Q24 + Q27 (safe offsets file) done in Python and Rust. Fixed in the Python library but **not in Rust yet**: Q1 (`turn_right` leg), Q2 (underscore names alternate legs), Q5 (`cali_helper_web` saves), Q6/Q8 (shared coordinate lists), `do_step("stand"/"sit")` keeping the tracked pose, and the offsets file in the `sudo` user's home | in progress |
 | 9 | Rust motion examples and CLI | later |
 
 ## 9. Risks

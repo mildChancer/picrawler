@@ -298,3 +298,62 @@ def test_mode_parsing():
     assert of._octal_mode('1777') == 0o1777
     for bad in ('', '8', '77777', ' 774', '+774', '0o774', '7_7', 774, None):
         assert of._octal_mode(bad) is None, bad
+
+
+# ── moving an older calibration out of root's home ───────────────────────
+
+KEY = 'picrawler_servo_offset_list'
+LINE = KEY + ' = [%d]\n\n'
+
+
+def migration(tmp_path, old=None, new=None):
+    """Old and new file; `old` was saved later than `new`."""
+    a, b = tmp_path / 'root.config', tmp_path / 'user' / '.config' / 'x.config'
+    if new is not None:
+        b.parent.mkdir(parents=True)
+        b.write_bytes(new)
+        os.utime(b, (1000, 1000))
+    if old is not None:
+        a.write_bytes(old)
+        os.utime(a, (2000, 2000))
+    return a, b
+
+
+@pytest.mark.parametrize('new', [None, b'', of.HEADER.encode(), (LINE % 1).encode(), b'\xff\n\n'])
+def test_migration_copies_a_more_recent_calibration(tmp_path, new):
+    a, b = migration(tmp_path, (of.HEADER + LINE % 2).encode(), new)
+    of.migrate_offsets(str(a), str(b), KEY, None)
+    assert b.read_text() == of.HEADER + LINE % 2
+    assert stat.S_IMODE(b.stat().st_mode) == 0o774
+    assert leftovers(b.parent, b.name) == []
+    b.write_text(LINE % 3)              # calibrated again: stays
+    of.migrate_offsets(str(a), str(b), KEY, None)
+    assert b.read_text() == LINE % 3
+
+
+@pytest.mark.parametrize('old', [None, b'', b'other = 1\n\n', b'\xff\n\n'])
+def test_migration_needs_a_calibration_to_copy(tmp_path, old):
+    a, b = migration(tmp_path, old)
+    of.migrate_offsets(str(a), str(b), KEY, None)
+    assert not b.exists() and not b.parent.exists()
+
+
+def test_interrupted_migration_is_done_again(tmp_path, monkeypatch):
+    a, b = migration(tmp_path, (LINE % 2).encode())
+
+    def full_card(fd):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    with monkeypatch.context() as m:
+        m.setattr(of.os, 'fsync', full_card)
+        with pytest.raises(OSError):
+            of.migrate_offsets(str(a), str(b), KEY, None)
+    of.migrate_offsets(str(a), str(b), KEY, None)
+    assert b.read_text() == LINE % 2
+
+
+@needs_root
+def test_migration_gives_file_and_new_folders_to_the_user(tmp_path):
+    a, b = migration(tmp_path, (LINE % 2).encode())
+    of.migrate_offsets(str(a), str(b), KEY, 'nobody')
+    assert b.stat().st_uid == b.parent.stat().st_uid == 65534
+    assert tmp_path.stat().st_uid == 0

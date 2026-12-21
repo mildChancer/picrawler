@@ -107,18 +107,36 @@ sudo python3 ~/picrawler/examples/1_move.py
 | 6 | `6_record_video.py` | Record video from camera |
 | 7 | `7_bull_fight.py` | Bull fight interactive game |
 | 8 | `8_treasure_hunt.py` | Treasure hunt game |
-| 9 | `9_preset_actions.py` | Pose demonstration (wave, nod, etc.) |
+| 9 | `9_do_step.py` | Custom step coordinate control |
 | 10 | `10_do_single_leg.py` | Adjust single leg posture |
 | 11 | `11_record_new_step.py` | Record custom steps via keyboard |
 | 12 | `12_twist.py` | Twist / body rotation |
 | 13 | `13_emotional_robot.py` | Emotional expression robot |
-| 14 | `14_do_step.py` | Custom step coordinate control |
-| | `servo_zeroing.py` | Servo zeroing utility (not numbered) |
+| 14 | `14_preset_actions.py` | Pose demonstration (wave, nod, etc.) |
 | 15 | `15_stt.py` | Speech-to-text demo |
 | 16 | `16_tts.py` | Text-to-speech demo |
-| 17 | `17_voice_active_crawler_gpt.py` | Voice AI with GPT-4o |
-| 18 | `18_voice_active_crawler_ollama.py` | Voice AI with Ollama (local) |
+| 17 | `17_online_llm_test.py` | Text chat with an online LLM |
+| 18 | `18_voice_active_crawler_gpt.py` | Voice AI with OpenAI GPT |
 | 19 | `19_voice_active_crawler_doubao.py` | Voice AI with Doubao (Chinese) |
+| 20 | `20_voice_active_crawler_ollama.py` | Voice AI with Ollama (local) |
+| 21 | `21_voice_active_crawler_ai.py` | Voice AI with a local model or Claude, set in `ai_settings.py` |
+| 22 | `22_ai_chat_test.py` | Text chat to test `ai_settings.py` |
+| 23 | `23_ai_connection_test.py` | Step-by-step check of the AI connection |
+| | `servo_zeroing.py` | Servo zeroing utility (not numbered) |
+
+### API keys
+
+Examples 17, 18 and 19 read their API key from `examples/secret.py`. This file is
+not part of the repository (git ignores it), so create it yourself with the keys you need:
+
+```python
+OPENAI_API_KEY = "your-openai-key"   # examples 17 and 18
+DOUBAO_API_KEY = "your-doubao-key"   # example 19
+```
+
+Examples 21 to 23 read `examples/ai_settings.py` instead: copy `examples/ai_settings_template.py`
+to that name and edit it. To run the model on another computer, see
+[examples/remote_ai_setup.md](examples/remote_ai_setup.md).
 
 ----------------------------------------------
 

@@ -704,7 +704,7 @@ def name_supported(name):
     """True if the Rust port must handle `name` exactly: a gait, or a plain
     ASCII name that MoveList.__getitem__ answers with the standard
     AttributeError. Worked out by evaluating it like __getitem__ does."""
-    from py_oracle import pc  # the real picrawler module
+    from py_oracle import pc  # the reference picrawler module
     key = name.replace(' ', '_')
     if key in GAIT_PROPS:
         return True

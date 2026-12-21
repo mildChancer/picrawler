@@ -7,7 +7,7 @@ The OpenClaw AI agent should read this when it needs precise API signatures.
 
 ```python
 from picrawler import Picrawler
-crawler = Picrawler(pin_list=None, init_angles=None)
+crawler = Picrawler(pin_list=Picrawler.PIN_LIST, init_angles=None)
 ```
 
 Resets the MCU on init (~0.2s delay). Pin list defaults to `[9,10,11, 3,4,5, 0,1,2, 6,7,8]`.
@@ -111,7 +111,7 @@ Robot dimensions constrain valid coordinates:
 ```python
 from robot_hat import Ultrasonic, Pin
 sonar = Ultrasonic(Pin("D2"), Pin("D3"), timeout=0.02)
-distance = sonar.read()    # Returns cm as float, may block
+distance = sonar.read()    # Returns cm as float, negative if no echo, may block
 ```
 
 Trigger on D2, echo on D3. The `read()` can block if no echo received;
@@ -158,8 +158,7 @@ Vilib.display(local=True, web=True)
 Vilib.face_detect_switch(True|False)
 Vilib.color_detect('close'|'red'|'orange'|'yellow'|'green'|'blue'|'purple')
 Vilib.qrcode_detect_switch(True|False)
-Vilib.gesture_detect_switch(True|False)
-Vilib.traffic_sign_detect_switch(True|False)
+Vilib.traffic_detect_switch(True|False)
 
 # Results in detect_obj_parameter dict:
 Vilib.detect_obj_parameter['color_x']     # Color block center X (0-320)
@@ -173,10 +172,6 @@ Vilib.detect_obj_parameter['human_y']     # Face center Y
 Vilib.detect_obj_parameter['human_w']     # Face width
 Vilib.detect_obj_parameter['human_h']     # Face height
 Vilib.detect_obj_parameter['human_n']     # Number of faces
-
-Vilib.detect_obj_parameter['gesture_x']   # Gesture X
-Vilib.detect_obj_parameter['gesture_y']   # Gesture Y
-Vilib.detect_obj_parameter['gesture_t']   # Type: paper|scissor|rock
 
 Vilib.detect_obj_parameter['traffic_sign_x']  # Sign X
 Vilib.detect_obj_parameter['traffic_sign_y']  # Sign Y
@@ -203,10 +198,10 @@ After assembly, run calibration before first use:
 ```bash
 cd ~/picrawler/examples
 sudo python3 0_calibration.py
-# Follow the web UI at http://<pi-ip>:9000/
+# Follow the on-screen keyboard instructions
 ```
 
-Servo offsets are saved to `~/.config/.picrawler.config`.
+Servo offsets are saved to `~/.config/.picrawler.config` of the user who runs the script, with or without `sudo`.
 
 ## Wiring Info
 

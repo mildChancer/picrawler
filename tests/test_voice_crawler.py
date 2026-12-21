@@ -25,6 +25,7 @@ class FakeCrawler:
         self.active = 0
         self.overlap = False
         self.lock = threading.Lock()
+        self.stop_event = threading.Event()  # StoppableCrawler's
 
     def do_action(self, motion_name, step=1, speed=50):
         with self.lock:
@@ -115,6 +116,14 @@ def finish(va, timeout=5):
     ("Hi!\nACTIONS: [\"wave\", \"look_left\"]", "Hi!", ["wave", "look_left"]),
     ("Hi!\nACTION: sit", "Hi!", ["sit"]),
     ("Sure! ACTIONS: dance", "Sure!", ["dance"]),
+    ("Hi!\nACTIONS: push-up", "Hi!", ["push_up"]),
+    ("好的\nACTIONS：forward，wave、sit", "好的", ["forward", "wave", "sit"]),
+    ("Hi!\nActions：wave", "Hi!", ["wave"]),
+    # the actions on the lines below the marker
+    ("Hi!\nACTIONS:\nwave, dance", "Hi!", ["wave", "dance"]),
+    ("Hi!\n**Actions:**\n- wave\n- push up\nHave fun!", "Hi!\nHave fun!", ["wave", "push_up"]),
+    ("Hi!\nACTIONS:\nHave fun!", "Hi!\nHave fun!", ["sit"]),
+    ("Hi!\nACTIONS: none\nWave", "Hi!\nWave", ["sit"]),
     # text after the actions line is still spoken
     ("Hi!\nACTIONS: wave\nHave fun!", "Hi!\nHave fun!", ["wave"]),
     # "actions" in ordinary text is not the marker
@@ -186,3 +195,36 @@ def test_stop_waits_for_the_current_action(vac):
     assert crawler.done == ["dance", "sit"]
     assert not crawler.overlap
     assert not va._action_thread.is_alive()
+
+
+def test_stop_ends_the_running_action_between_two_frames(vac):
+    # The real StoppableCrawler, on a robot that moves in frames of 50 ms.
+    class Frames:
+        def __init__(self):
+            self.log = []
+
+        def do_action(self, motion_name, step=1, speed=50):
+            for k in range(2 if motion_name == "sit" else 100):
+                self.do_step((motion_name, k))
+
+        def do_step(self, frame):
+            self.log.append((frame, "start"))
+            time.sleep(0.05)
+            self.log.append((frame, "end"))
+
+    vac.StoppableCrawler.__bases__ = (Frames,)  # `vac` is loaded anew per test
+    crawler = vac.StoppableCrawler()
+    crawler.done = []  # make() clears it
+    va = make(vac, crawler)
+    va.parse_response("Hi!\nACTIONS: dance, wave")
+    time.sleep(0.4)  # on_start's sit is over, dance is running
+    started = time.monotonic()
+    va.on_stop()
+    assert time.monotonic() - started < 2      # not the 5 s dance needs
+    assert not va._action_thread.is_alive()
+    names = [f[0] for f, _ in crawler.log]
+    assert "dance" in names and "wave" not in names
+    assert crawler.log[-4:] == [(("sit", 0), "start"), (("sit", 0), "end"),
+                                (("sit", 1), "start"), (("sit", 1), "end")]
+    # frames never overlap: each one ends before the next starts
+    assert all(a[0] == b[0] for a, b in zip(crawler.log[::2], crawler.log[1::2]))
