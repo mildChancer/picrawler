@@ -237,6 +237,37 @@ fn with_buffer<T>(mut call: impl FnMut(&mut [libc::c_char]) -> (i32, Option<T>))
     }
 }
 
+/// `pwd.getpwnam(user).pw_dir`; `None` for an unknown user (`KeyError`).
+pub(crate) fn home_of(user: &str) -> PyResult<Option<String>> {
+    let Ok(name) = CString::new(user) else {
+        return Err(PyErr::unsupported("NUL byte in a user name"));
+    };
+    let dir = with_buffer(|buf| {
+        // SAFETY: getpwnam_r writes into `pwd` and `buf`, both owned here,
+        // and sets `result` to null or to `&pwd`; the string `pw_dir` points
+        // to in `buf` is copied before `buf` goes away.
+        unsafe {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut result: *mut libc::passwd = std::ptr::null_mut();
+            let rc = libc::getpwnam_r(
+                name.as_ptr(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            );
+            let found = (!result.is_null() && !pwd.pw_dir.is_null())
+                .then(|| std::ffi::CStr::from_ptr(pwd.pw_dir).to_owned());
+            (rc, found)
+        }
+    });
+    dir.map(|d| {
+        d.into_string()
+            .map_err(|_| PyErr::unsupported("home directory is not valid UTF-8"))
+    })
+    .transpose()
+}
+
 /// `offsets_file._owner_ids`: the user's uid, and the gid of the group of
 /// the same name, else the user's own group. `None` for an empty or unknown
 /// name.
@@ -345,6 +376,96 @@ fn read_lines(path: &str) -> Result<Vec<String>, ReadFailure> {
 /// `line.split('=')[0].strip() == name` for a line not starting with `#`.
 fn names(line: &str, name: &str) -> bool {
     !line.starts_with('#') && strip(line.split('=').next().unwrap_or("")) == name
+}
+
+/// `os.path.abspath(p)`.
+fn abspath(p: &str) -> PyResult<String> {
+    let full = if p.starts_with('/') {
+        p.to_string()
+    } else {
+        let cwd = std::env::current_dir().map_err(|e| io_err(&e))?;
+        let cwd = cwd
+            .to_str()
+            .ok_or_else(|| PyErr::unsupported("current directory is not valid UTF-8"))?;
+        format!("{}/{}", cwd, p)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in full.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    // POSIX: exactly two leading slashes are kept
+    let root = if full.starts_with("//") && !full.starts_with("///") {
+        "//"
+    } else {
+        "/"
+    };
+    Ok(format!("{}{}", root, parts.join("/")))
+}
+
+/// `offsets_file._has_offsets`: the text of `path` if it has a `key` line;
+/// `None` if not, or if the file cannot be read or is not UTF-8.
+fn text_with_key(path: &str, key: &str) -> Option<String> {
+    let lines = read_lines(path).ok()?;
+    lines
+        .iter()
+        .any(|line| strip(line.split('=').next().unwrap_or("")) == key)
+        .then(|| lines.concat())
+}
+
+/// `os.path.getmtime(path)`, a float as in Python.
+fn getmtime(path: &str) -> PyResult<f64> {
+    let m = fs::metadata(path).map_err(|e| os_err(&e, path))?;
+    Ok(m.mtime() as f64 + 1e-9 * m.mtime_nsec() as f64)
+}
+
+/// `offsets_file.migrate_offsets`: copy the offsets file `old` to `new`,
+/// unless `old` holds no `key` or `new` holds a more recent one. Until the
+/// copy is complete `new` keeps its old content, so an interrupted copy is
+/// done again on the next start. The file and the folders created for it are
+/// given to `owner`.
+pub fn migrate_offsets(
+    p: &mut dyn Platform,
+    old: &str,
+    new: &str,
+    key: &str,
+    owner: Option<&str>,
+) -> PyResult<()> {
+    if abspath(old)? == abspath(new)? {
+        return Ok(());
+    }
+    let Some(text) = text_with_key(old, key) else {
+        return Ok(());
+    };
+    if text_with_key(new, key).is_some() && getmtime(new)? >= getmtime(old)? {
+        return Ok(());
+    }
+    let folder = posix_split(new).0;
+    let created = if isdir(folder) {
+        Vec::new()
+    } else {
+        makedirs(folder, 0o754)?
+    };
+    // open(new, 'a').close(): replace_text needs an existing file
+    let copied = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(new)
+        .map_err(|e| os_err(&e, new))
+        .and_then(close_checked)
+        .and_then(|()| replace_text(new, &text));
+    p.fix_owner(new, Some("774"), owner, &created)?;
+    copied?;
+    print(
+        p,
+        &format!("Calibration data copied from {} to {}", old, new),
+    );
+    Ok(())
 }
 
 impl FileDb {
@@ -695,6 +816,34 @@ mod tests {
         for bad in ["", "8", "77777", " 774", "+774", "0o774", "7_7", "7;r"] {
             assert_eq!(octal_mode(bad), None, "{:?}", bad);
         }
+    }
+
+    #[test]
+    fn abspath_matches_posixpath() {
+        // expected: CPython 3.13 posixpath.abspath
+        for (p, want) in [
+            ("/", "/"),
+            ("//", "//"),
+            ("///", "/"),
+            ("/a//b/./c/", "/a/b/c"),
+            ("//a/../b", "//b"),
+            ("///a/b/..", "/a"),
+            ("/../../a", "/a"),
+            ("/a/b/../../../c", "/c"),
+            ("/.a/..b/...", "/.a/..b/..."),
+        ] {
+            assert_eq!(abspath(p).unwrap(), want, "{}", p);
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let cwd = cwd.to_str().unwrap();
+        assert_eq!(abspath("a/../b").unwrap(), format!("{}/b", cwd));
+        assert_eq!(abspath("").unwrap(), cwd);
+    }
+
+    #[test]
+    fn home_lookup() {
+        assert_eq!(home_of("root").unwrap().as_deref(), Some("/root"));
+        assert_eq!(home_of("no-such-user-here").unwrap(), None);
     }
 
     #[test]

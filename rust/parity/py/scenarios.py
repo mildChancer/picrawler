@@ -175,7 +175,7 @@ def scenario(name, ops, config=None):
     return sc
 
 
-def file_entry(path, text=None, hexdata=None, mode=None):
+def file_entry(path, text=None, hexdata=None, mode=None, mtime=None):
     f = {'path': path, 'type': 'file'}
     if text is not None:
         f['text'] = text
@@ -183,6 +183,8 @@ def file_entry(path, text=None, hexdata=None, mode=None):
         f['hex'] = hexdata
     if mode is not None:
         f['mode'] = mode
+    if mtime is not None:
+        f['mtime'] = mtime  # nanoseconds
     return f
 
 
@@ -1470,7 +1472,7 @@ def suite_fuzz(scale):
 
 def safe_copy(sc):
     """The scenario with the safe offsets file (Picrawler.SAFE_OFFSET_FILE,
-    SafeFileDB; Rust Fixes::default())."""
+    SafeFileDB; Rust Fixes::safe_offsets_file)."""
     sc = json.loads(json.dumps(sc))
     sc['name'] += '_safe'
     for op in sc['ops']:
@@ -1512,8 +1514,129 @@ def suite_safefile(scale):
     return out
 
 
+def library_copy(sc, safe):
+    """The scenario on this checkout's picrawler.py instead of the reference
+    (Rust: Fixes::library_fixes), which knows every action name."""
+    sc = json.loads(json.dumps(sc))
+    sc['name'] += '_library'
+    for op in sc['ops']:
+        if op['op'] == 'new':
+            op['library'] = True
+            op['safe'] = safe
+        if op.get('m') == 'do_action' or (op.get('m') == 'move_list_get'
+                                          and op['name'].isascii()):
+            op.pop('unsupported', None)
+    return sc
+
+
+def new_default(home, sudo_user=None):
+    """A robot with the default offsets file, for a user with this home."""
+    return {'op': 'new', 'offset_file': None, 'env': {'HOME': home, 'SUDO_USER': sudo_user}}
+
+
+def migrate(old, new, owner='pi'):
+    return {'op': 'migrate', 'old': old, 'new': new, 'key': OFFSET_NAME, 'owner': owner}
+
+
+def migrate_scenarios():
+    """offsets_file.migrate_offsets: a calibration saved in root's home."""
+    out = []
+    old, home = 'root/x.config', 'user/.config'
+    dst = home + '/x.config'
+    one, two = offsets_line('[1.0] * 12'), offsets_line('[2.0] * 12')
+    t = 1700000000 * 10 ** 9
+
+    def add(name, files, ops):
+        out.append(scenario('migrate_' + name, ops + [snap()], {'files': files}))
+
+    def pair(old_text, new_text, old_time=t + 1000, new_time=t, **kw):
+        files = [dir_entry('root'), file_entry(old, text=old_text, mtime=old_time, **kw)]
+        if new_text is not None:
+            files += [dir_entry(home), file_entry(dst, text=new_text, mode=0o640, mtime=new_time)]
+        return files
+
+    # what the two files hold
+    texts = [None, '', HEADER, HEADER + one, one.rstrip('\n'), OFFSET_NAME, OFFSET_NAME + '\n\n',
+             '#' + one, '  ' + one, 'other = 1\n\n', one.replace('\n', '\r\n'),
+             one.replace('\n', '\r')]
+    for k, text in enumerate(texts[1:]):
+        add('old_%d' % k, pair(text, None), [migrate(old, dst)])
+    for k, text in enumerate(texts):
+        add('new_%d' % k, pair(HEADER + two, text), [migrate(old, dst), migrate(old, dst)])
+    add('old_missing', [dir_entry('root')], [migrate(old, dst)])
+    add('old_is_dir', [dir_entry(old)], [migrate(old, dst)])
+    add('old_not_text', [dir_entry('root'), file_entry(old, hexdata='ff0a0a')],
+        [migrate(old, dst)])
+    # which one is more recent (Python compares floats: 100 ns is lost)
+    for k, dt in enumerate([-10 ** 9, -1000, -100, 0, 100, 1000, 10 ** 9]):
+        add('time_%d' % k, pair(two, one, old_time=t + dt), [migrate(old, dst)])
+    # the same file, spelled differently
+    for k, same in enumerate(['root/./x.config', 'root//x.config', 'nope/../root/x.config']):
+        add('same_%d' % k, pair(two, None), [migrate(old, same)])
+    # folders and links
+    add('no_owner', pair(two, None), [migrate(old, 'a/b/c/x.config', owner=None)])
+    add('folder_is_file', pair(two, None) + [file_entry('f')], [migrate(old, 'f/x.config')])
+    add('parent_is_file', pair(two, None) + [file_entry('f')], [migrate(old, 'f/g/x.config')])
+    add('new_is_dir', pair(two, None) + [dir_entry(dst)], [migrate(old, dst)])
+    add('new_is_link', pair(two, None) + [
+        dir_entry(home), dir_entry('real'), file_entry('real/y', text=one, mtime=t),
+        symlink_entry(dst, '../../real/y')], [migrate(old, dst)])
+    add('new_dangling', pair(two, None) + [dir_entry(home), symlink_entry(dst, 'gone')],
+        [migrate(old, dst)])
+    # which file a robot uses; an unknown SUDO_USER counts as none
+    cfg = [dir_entry('h/.config'), file_entry('h/.config/.picrawler.config', text=offsets_line(
+        list(range(12))))]
+    for k, (path, user) in enumerate([('h', None), ('h/', None), ('h//', ''), ('./h', None),
+                                      ('h', 'no-such-user-here'), ('none', None)]):
+        add('default_%d' % k, cfg, [new_default(path, user), snap()])
+    return out
+
+
+@suite
+def suite_library(scale):
+    """This checkout's picrawler.py, with its own fixes, against the Rust
+    port with the same fixes: every scenario that builds a robot, with the
+    safe offsets file on and off in turn, plus the cases the fixes are about."""
+    flat = [45, 45, -50]
+    extra = migrate_scenarios()
+    # the poses do_step knows, from every state the gaits leave behind
+    for sp in (0, 1, 2):
+        ops = [new(), set_stand_position(sp)]
+        for pose in ('stand', 'sit', 'stand', 'nope'):
+            for name in ('forward', 'turn_left', 'wave', 'turn right', 'push up'):
+                ops += [do_step(step_name(pose)), ml_state(), do_action(name), ml_state()]
+        extra.append(scenario('poses_%d' % sp, ops + [snap()]))
+    # calibration on top of saved offsets of any length
+    for k, offs in enumerate([list(range(-6, 6)), [19.5] * 12, [-20] * 12, [0.1] * 14,
+                              [1, 2, 3] * 5, [3] * 11]):
+        ops = [new(), snap()]
+        for leg, pos in [(1, 'up'), (2, 'left'), (3, 'low'), (4, 'high'), (0, 'down'),
+                         (-1, 'right'), (-3, 'up'), (-4, 'nope'), (5, 'nope'), (5, 'up')]:
+            ops += [call('cali_helper_web', leg=leg, pos=pos, enter=e) for e in (0, 0, 1, 2)]
+            ops.append(snap())
+        ops += [new(), snap()]  # what a restart reads back
+        extra.append(scenario('cali_offsets_%d' % k, ops, {'files': [
+            dir_entry('home/pi/.config'), file_entry(OFFSET_FILE, text=offsets_line(offs))]}))
+    # nothing a caller holds is shared with the robot
+    extra.append(scenario('copies', [
+        new(), let_leg('a', [50, 50, -33]), let_frame('f', [var('a'), nums(flat), var('a'),
+                                                            nums(flat)]),
+        do_step(step_frame(var('f'))), snap(), setitem(var('a'), 0, 41), snap(),
+        call('mix_step', basic=var('f'), leg=1, coord=var('a'), bind='m'),
+        setitem(var('m', 1), 0, 42), setitem(var('m', 0), 0, 43), snap(),
+        call('mix_step', basic=var('f'), leg=1, coord=None, bind='d'),
+        setitem(var('d', 1), 0, 44), snap(),
+        call('do_single_leg', leg=0, coord=None, speed=num(100)),
+        call('cali_helper_web', leg=1, pos='up', enter=0), snap(),
+        call('set_angle', angles=[nums([0, 0, 0])] * 4, speed=num(100)),
+        call('current_step_all_leg_value', bind='c'), setitem(var('c', 2), 2, -11), snap()]))
+    base = (suite_gaits(scale) + suite_names(scale) + suite_controller(scale)
+            + offsets_scenarios() + construction_scenarios() + suite_fuzz(scale) + extra)
+    return [library_copy(sc, safe=k % 2 == 0) for k, sc in enumerate(base)]
+
+
 ALL_SUITES = ['pymath', 'kinematics', 'gaits', 'names', 'controller', 'robot', 'hat',
-              'filedb', 'safefile', 'fuzz']
+              'filedb', 'safefile', 'library', 'fuzz']
 assert sorted(ALL_SUITES) == sorted(SUITES), (ALL_SUITES, sorted(SUITES))
 
 

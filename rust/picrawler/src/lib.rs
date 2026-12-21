@@ -1,8 +1,9 @@
 //! Rust port of the SunFounder PiCrawler motion library (`picrawler` 2.1.4)
 //! and the parts of `robot_hat` 2.5.x it drives the servos with.
 //!
-//! The port matches the Python code exactly, quirks included; see
-//! `rust/PLAN.md` for the parity contract, the quirk register and the
+//! The port matches the Python code exactly: by default the current library,
+//! with its fixes, and with [`crawler::Fixes::ORIGINAL`] the original one,
+//! quirks included. See `rust/PLAN.md` for the parity contract, the quirk register and the
 //! documented boundaries.
 
 pub mod cell;

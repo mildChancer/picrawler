@@ -8,7 +8,7 @@
 
 use picrawler::cell::{self, LegCell, SharedList};
 use picrawler::crawler::{Fixes, Options, Picrawler, StepArg, PIN_LIST};
-use picrawler::filedb::FileDb;
+use picrawler::filedb::{self, FileDb};
 use picrawler::hat::I2c;
 use picrawler::platform::{Event, Platform, SimConfig, SimPlatform};
 use picrawler::py::{self, fmt, math, text, Float, Int, Num, PyErr, PyExc, PyResult};
@@ -165,7 +165,19 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 
 /// The op's `"safe"` flag: the safe offsets file (absent means original).
 fn safe(op: &Value) -> bool {
-    op.get("safe").and_then(Value::as_bool).unwrap_or(false)
+    b(op, "safe")
+}
+
+/// The op's `"env"`: `HOME` (relative to the scenario directory, but kept as
+/// written, trailing slashes included) and `SUDO_USER` (absent: unset).
+/// Scenarios run one at a time (the fixture tests hold a lock).
+fn set_env(op: &Value, tmp: &str) {
+    let Some(env) = op.get("env") else { return };
+    std::env::set_var("HOME", format!("{}/{}", tmp, s(env, "HOME")));
+    match env.get("SUDO_USER").and_then(Value::as_str) {
+        Some(u) => std::env::set_var("SUDO_USER", u),
+        None => std::env::remove_var("SUDO_USER"),
+    }
 }
 
 fn i(v: &Value, k: &str) -> i64 {
@@ -284,6 +296,11 @@ fn setup_files(tmp: &str, files: Option<&Value>) {
         }
         if let Some(m) = f.get("mode").and_then(Value::as_u64) {
             fs::set_permissions(&path, fs::Permissions::from_mode(m as u32)).expect("chmod");
+        }
+        if let Some(t) = f.get("mtime").and_then(Value::as_u64) {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(t);
+            let file = fs::File::options().append(true).open(&path);
+            file.and_then(|f| f.set_modified(t)).expect("utime");
         }
     }
 }
@@ -567,7 +584,10 @@ impl Ctx {
                     None | Some(Value::Null) => None,
                     Some(a) => Some(nums_lit(a)?),
                 };
-                let offset_file = Some(self.path(s(op, "offset_file")));
+                set_env(op, &self.tmp);
+                // null: the default file, in the home that "env" gives
+                let offset_file = op["offset_file"].as_str().map(|f| self.path(f));
+                assert!(offset_file.is_some() || op.get("env").is_some());
                 self.robot = None;
                 let r = Picrawler::new(
                     Box::new(self.sim.clone()),
@@ -575,10 +595,9 @@ impl Ctx {
                         pin_list,
                         init_angles,
                         offset_file,
-                        fixes: if safe(op) {
-                            Fixes::default()
-                        } else {
-                            Fixes::ORIGINAL
+                        fixes: Fixes {
+                            safe_offsets_file: safe(op),
+                            library_fixes: b(op, "library"),
                         },
                     },
                 )?;
@@ -643,6 +662,12 @@ impl Ctx {
             "snapshot" => Ok(self.snapshot()),
             "call" => self.call(op),
             "py" => py_op(self, op),
+            "migrate" => {
+                let (old, new) = (self.path(s(op, "old")), self.path(s(op, "new")));
+                let owner = op["owner"].as_str();
+                filedb::migrate_offsets(&mut self.sim.clone(), &old, &new, s(op, "key"), owner)?;
+                Ok(Value::Null)
+            }
             "filedb_new" => {
                 let path = self.path(s(op, "path"));
                 let mut sim = self.sim.clone();
@@ -693,8 +718,10 @@ impl Ctx {
                 let item = self.step_item(&op["step"])?;
                 let speed = num_arg(op, "speed")?;
                 let israise = b(op, "israise");
-                self.robot()?.do_step(&item, speed, israise)?;
-                Ok(Value::Null)
+                Ok(match self.robot()?.do_step(&item, speed, israise)? {
+                    Some(angles) => enc_nums(&angles),
+                    None => Value::Null,
+                })
             }
             "set_angle" => {
                 let angles: Vec<[Num; 3]> = arr(&op["angles"], "angles")

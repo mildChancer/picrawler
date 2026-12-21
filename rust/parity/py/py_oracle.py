@@ -64,14 +64,17 @@ def import_targets():
             pc = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = pc
             spec.loader.exec_module(pc)
+            import picrawler.picrawler as library
     finally:
         os.listdir = real_listdir
-    return robot_hat, pc
+    return robot_hat, pc, library
 
 
-robot_hat, pc = import_targets()
+# pc: the reference; library: this checkout's picrawler/picrawler.py, for the
+# ops flagged "library" (Rust: Fixes::library_fixes).
+robot_hat, pc, library = import_targets()
 from robot_hat.filedb import fileDB  # noqa: E402
-from picrawler.offsets_file import SafeFileDB  # noqa: E402
+from picrawler.offsets_file import SafeFileDB, migrate_offsets  # noqa: E402
 from robot_hat.i2c import I2C  # noqa: E402
 
 # ------------------------------------------------------------------ encoding
@@ -290,6 +293,8 @@ def setup_files(tmp, files):
             raise ValueError('unknown file type %r' % t)
         if 'mode' in f:
             os.chmod(path, f['mode'])
+        if 'mtime' in f:
+            os.utime(path, ns=(f['mtime'], f['mtime']))
 
 
 def files_snapshot(root):
@@ -331,6 +336,7 @@ class NoRobot(Exception):
 class Ctx:
     def __init__(self, tmp):
         self.tmp = tmp
+        self.pc = pc
         self.robot = None
         self.db = None
         self.vars = {}
@@ -432,8 +438,8 @@ class Ctx:
                             leg_id(leg)
             list_id(r.servo_positions)
             list_id(r.calibrate_position)
-        d1 = pc.Picrawler.do_single_leg.__defaults__[0]
-        d2 = pc.Picrawler.mix_step.__defaults__[0]
+        d1 = self.pc.Picrawler.do_single_leg.__defaults__[0]
+        d2 = self.pc.Picrawler.mix_step.__defaults__[0]
         out['defaults'] = {'do_single_leg': enc_value(d1), 'mix_step': enc_value(d2)}
         leg_id(d1)
         leg_id(d2)
@@ -458,18 +464,36 @@ class Ctx:
         out['files'] = files_snapshot(self.tmp)
         return out
 
+    def set_env(self, env):
+        """Set HOME (relative to the scenario directory) and SUDO_USER;
+        returns the default offsets file, which both versions of the library
+        work out when they are imported."""
+        if env is not None:
+            os.environ['HOME'] = self.path(env['HOME'])
+            os.environ.pop('SUDO_USER', None)
+            if env.get('SUDO_USER') is not None:
+                os.environ['SUDO_USER'] = env['SUDO_USER']
+        if self.pc is pc:
+            return os.path.expanduser('~/.config/.picrawler.config')
+        library.DEFAULT_OFFSET_FILE = os.path.join(
+            library._user_home(), '.config', '.picrawler.config')
+        return library.DEFAULT_OFFSET_FILE
+
     def op(self, op):
         kind = op['op']
         if kind == 'new':
-            pc.Picrawler.OFFSET_FILE = self.path(op['offset_file'])
-            pc.Picrawler.SAFE_OFFSET_FILE = bool(op.get('safe', False))
+            self.pc = library if op.get('library', False) else pc
+            cls = self.pc.Picrawler
+            default = self.set_env(op.get('env'))
+            cls.OFFSET_FILE = default if op['offset_file'] is None else self.path(op['offset_file'])
+            cls.SAFE_OFFSET_FILE = bool(op.get('safe', False))
             kwargs = {}
             if op.get('pin_list') is not None:
                 kwargs['pin_list'] = list(op['pin_list'])
             if op.get('init_angles') is not None:
                 kwargs['init_angles'] = [dec_num(x) for x in op['init_angles']]
             self.robot = None
-            self.robot = pc.Picrawler(**kwargs)
+            self.robot = cls(**kwargs)
             return None
         if kind == 'let':
             name = op['var']
@@ -515,6 +539,9 @@ class Ctx:
             return self.call(op)
         if kind == 'py':
             return py_op(op)
+        if kind == 'migrate':
+            migrate_offsets(self.path(op['old']), self.path(op['new']), op['key'], op['owner'])
+            return None
         if kind == 'filedb_new':
             self.db = None
             cls = SafeFileDB if op.get('safe', False) else fileDB
@@ -533,9 +560,9 @@ class Ctx:
             self.r().do_action(op['name'], step=op['step'], speed=dec_num(op['speed']))
             return None
         if m == 'do_step':
-            self.r().do_step(self.step_item(op['step']), speed=dec_num(op['speed']),
-                             israise=op.get('israise', False))
-            return None
+            return enc_value(self.r().do_step(
+                self.step_item(op['step']), speed=dec_num(op['speed']),
+                israise=op.get('israise', False)))
         if m == 'set_angle':
             angles = [[dec_num(x) for x in a] for a in op['angles']]
             return enc_value(self.r().set_angle(angles, speed=dec_num(op['speed']),
@@ -716,8 +743,9 @@ def py_op(op):
 
 def reset_process_state():
     robot_hat.pwm.timer = [{"arr": 1} for _ in range(7)]
-    pc.Picrawler.do_single_leg.__defaults__ = ([50, 50, -33], 50)
-    pc.Picrawler.mix_step.__defaults__ = ([50, 50, -33],)
+    for mod in (pc, library):
+        mod.Picrawler.do_single_leg.__defaults__ = ([50, 50, -33], 50)
+        mod.Picrawler.mix_step.__defaults__ = ([50, 50, -33],)
 
 
 def run_scenario(sc, tmp):

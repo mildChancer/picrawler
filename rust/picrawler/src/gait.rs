@@ -6,6 +6,7 @@
 //! decorator stack. Values keep Python's int/float types (PLAN.md Q23).
 
 use crate::py::math::{atan, cos, sin, sqrt, PI};
+use crate::py::text::repr_str;
 use crate::py::{n, Int, Num, PyErr, PyExc, PyResult, N};
 use std::sync::OnceLock;
 
@@ -112,6 +113,11 @@ pub const GAITS: [&str; 16] = [
     "look_down",
     "dance",
 ];
+
+/// Whether `move_list[item]` is a gait (`' '` and `'_'` are the same).
+pub fn is_gait(item: &str) -> bool {
+    GAITS.contains(&item.replace(' ', "_").as_str())
+}
 
 /// Every other attribute a `MoveList` instance has (`dir(MoveList())` on
 /// CPython 3.13). `MoveList[name]` would return these objects, which the
@@ -229,29 +235,35 @@ pub struct MoveList {
     pub stand_position: Num,
     pub ready_state: Num,
     pub angle: Num,
+    /// [`crate::crawler::Fixes::library_fixes`]: the `turn_right` leg (Q1)
+    /// and the lookup of unknown names (D3).
+    pub library_fixes: bool,
 }
 
 impl Default for MoveList {
     fn default() -> Self {
-        MoveList::new()
+        MoveList::new(true)
     }
 }
 
 impl MoveList {
-    pub fn new() -> MoveList {
+    pub fn new(library_fixes: bool) -> MoveList {
         MoveList {
             z_current: Z_UP,
             stand_position: Int(0),
             ready_state: Int(0),
             angle: Int(30),
+            library_fixes,
         }
     }
 
-    /// `move_list[item]`: `eval("self.%s" % item.replace(" ", "_"))`.
+    /// `move_list[item]`.
     ///
-    /// Gait names return their frames; other plain names raise
-    /// `AttributeError` like Python; names that Python would resolve to
-    /// another attribute or evaluate as an expression are `Unsupported`.
+    /// Gait names return their frames. With `library_fixes` any other name
+    /// is a `KeyError`. The original is `eval("self.%s" % item.replace(" ",
+    /// "_"))`: other plain names raise `AttributeError`, and names that
+    /// Python would resolve to another attribute or evaluate as an
+    /// expression are `Unsupported`.
     pub fn get(&mut self, item: &str) -> PyResult<Vec<Frame>> {
         let key = item.replace(' ', "_");
         match key.as_str() {
@@ -271,6 +283,7 @@ impl MoveList {
             "look_up" => self.look_up(),
             "look_down" => self.look_down(),
             "dance" => self.dance(),
+            _ if self.library_fixes => Err(PyErr::new(PyExc::KeyError, repr_str(item)?)),
             _ => {
                 if is_plain_identifier(&key)
                     && !KEYWORDS.contains(&key.as_str())
@@ -547,7 +560,9 @@ impl MoveList {
                 let d = derived();
                 let (x1, y1, x0, y0) = (d.turn_x1, d.turn_y1, d.turn_x0, d.turn_y0);
                 let (xd, xt, yd, ys, zu) = (X_DEFAULT, X_TURN, Y_DEFAULT, Y_START, Z_UP);
-                // Leg 4 uses TURN_X1 as its y coordinate in frames 2-4 (PLAN.md Q1).
+                // The original uses TURN_X1 as leg 4's y coordinate in frames 2-4
+                // (PLAN.md Q1).
+                let leg4_y = if s.library_fixes { y1 } else { x1 };
                 Ok(vec![
                     vec![
                         leg(xd, yd, zc)?,
@@ -559,19 +574,19 @@ impl MoveList {
                         leg(x0, y0, zc)?,
                         leg(x0, y0, zu)?,
                         leg(x1, y1, zc)?,
-                        leg(x1, x1, zc)?,
+                        leg(x1, leg4_y, zc)?,
                     ],
                     vec![
                         leg(x0, y0, zc)?,
                         leg(x0, y0, zc)?,
                         leg(x1, y1, zc)?,
-                        leg(x1, x1, zc)?,
+                        leg(x1, leg4_y, zc)?,
                     ],
                     vec![
                         leg(x0, y0, zu)?,
                         leg(x0, y0, zc)?,
                         leg(x1, y1, zc)?,
-                        leg(x1, x1, zc)?,
+                        leg(x1, leg4_y, zc)?,
                     ],
                     vec![
                         leg(xt, ys, zu)?,

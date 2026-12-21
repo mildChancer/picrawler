@@ -10,8 +10,8 @@ purpose, and what is done. Update the status tables in the same commit as the wo
 |---|---|
 | Scope | Motion core **and** servo driver: kinematics, gait tables, action state machine, servo interpolation, offsets file, Robot HAT PWM-over-I2C driver, MCU reset. Voice/LLM/TTS/STT, sound, camera stay in Python. |
 | Interface | Native Rust crate now; PyO3 bindings with the same `Picrawler` API later (phase 7) so the examples run unchanged. |
-| Fidelity | **Match Python 2.1.4 + robot_hat 2.5.x exactly**, quirks included. Every quirk is listed in §6 with a later, opt-in fix. `eval()` name lookup is replaced by an explicit table with identical results for valid names (§7). |
-| Reference | `rust/parity/reference/picrawler.py`, a frozen copy of `picrawler/picrawler.py` from before that library's own gait and calibration fixes (plus the `SAFE_OFFSET_FILE` hook, off in every suite but `safefile`), and `robot_hat` 2.5.x as installed by the cloud setup script, on CPython 3.13 with glibc libm. |
+| Fidelity | **Match Python 2.1.4 + robot_hat 2.5.x exactly**, quirks included, with `Fixes::ORIGINAL`. Every quirk is listed in §6. The ones the Python library has fixed since are fixed here too, on by default (`Fixes`). `eval()` name lookup is replaced by an explicit table with identical results for valid names (§7). |
+| Reference | `rust/parity/reference/picrawler.py`, a frozen copy of `picrawler/picrawler.py` from before that library's own gait and calibration fixes (plus the `SAFE_OFFSET_FILE` hook, off in every suite but `safefile`); for the `library` suite, `picrawler/picrawler.py` itself; and `robot_hat` 2.5.x as installed by the cloud setup script, on CPython 3.13 with glibc libm. |
 | Location | Cargo workspace in `rust/` of this repo. |
 
 ## 2. Architecture
@@ -76,7 +76,7 @@ Each section names the Python source it ports and the parity suites that prove i
 | 6 | HAT driver | `robot_hat.Servo`, `PWM`, `I2C` (write dispatch, retry, address scan), `device.reset_mcu` | `hat`, `platform` | exact SMBus traces in every suite, `hat` (fault injection, scan outputs, GPIO tools) | **done, parity green** |
 | 6b | Linux backend | smbus2 ioctls, `i2cdetect`, `pinctrl` | `linux` (feature) | reviewed against smbus2, robot_hat and CPython 3.13; unit tests (`cargo test -p picrawler --features linux`); clippy clean for aarch64, armv7, armv6 (gnueabihf) and aarch64-musl; kernel struct layouts asserted at compile time; **unproven until run on a Pi** | written, reviewed |
 | 7 | Python bindings | public `Picrawler` API | `picrawler-py` (PyO3) | rerun the parity suites through the bindings | later |
-| 8 | Quirk fixes | §6 | `Fixes` flags, on by default; `Fixes::ORIGINAL` for parity | per fix: Python's own fixed code as the oracle where there is one (`safefile`) | Q24 + Q27 **done, parity green**; others later |
+| 8 | Quirk fixes | §6 | `Fixes` flags, on by default; `Fixes::ORIGINAL` for parity | Python's own fixed code as the oracle (`safefile`, `library`) | **done, parity green** |
 | 9 | Rust examples / CLI | `examples/*.py` motion examples | `examples/` | manual on hardware | later |
 
 ## 4. Parity contract
@@ -101,7 +101,8 @@ caller holds, snapshot). Both oracles run it from a fresh process state and must
    **aliasing structure** (which leg lists are the same object).
 6. **Offsets file**: exact bytes, plus created directories.
 
-Python side: `py_oracle.py` imports the reference `picrawler.py` (see §1), this checkout's `offsets_file.py` and the real `robot_hat`, and
+Python side: `py_oracle.py` imports the reference `picrawler.py` (see §1; the `library` suite uses
+this checkout's `picrawler.py`), this checkout's `offsets_file.py` and the real `robot_hat`, and
 fakes only the lowest layer: the `SMBus` object, `command_exists`/`command_path`/`run_command`,
 `os.popen`, `time.sleep`/`time.time`, `robot_hat.robot.User` and stdout. Nothing above that is
 touched. Both oracles use the real file system for the offsets file, in a private directory per
@@ -135,7 +136,7 @@ full diff. The fixture suites run one at a time because the mutable defaults are
 (D11).
 
 Suites: `pymath`, `kinematics`, `gaits`, `names`, `controller`, `robot`, `hat`, `filedb`,
-`safefile`, `fuzz`: 1,283 scenarios and 28,994 ops at `--scale 1`, all identical. `pymath` includes `repr`
+`safefile`, `library`, `fuzz`: 1,622 scenarios and 34,843 ops at `--scale 1`, all identical. `pymath` includes `repr`
 of every power of two, ±2^-1074 to ±2^1023. A `--scale 5` run of
 `pymath`, `kinematics`, `gaits` and `fuzz` (about 88k ops, made before the `pymath` random
 counts were halved) was identical too.
@@ -193,18 +194,30 @@ deliberate breaks of the fix (in-place save, following links, not tracking new f
 checking for a regular file, the `Picrawler` hook, …) were each caught. Error texts that
 name the temporary file differ between the two (its random part).
 
-## 6. Quirk register (kept on purpose; fix later behind opt-in flags)
+**The library's own fixes (`library` suite, phase 8).** `Fixes::library_fixes` (on by default)
+is one switch, because Python has these fixes as one version of `picrawler.py`. Ops flagged
+`"library": true` run this checkout's `picrawler/picrawler.py` instead of the reference, so each
+combination of the two `Fixes` flags has a real Python counterpart. `library` reruns every
+`gaits`, `names`, `controller`, `robot` and `fuzz` scenario that way, with the safe offsets file
+on and off in turn, plus: named poses from every state the gaits leave, calibration on top of
+saved offsets of 11 to 15 values, copies a caller holds, `migrate_offsets` (contents, times,
+links, folders) and the default file for several `HOME`s. The home of a real `sudo` user is
+covered by unit tests, as a scenario would write there. **When you change `picrawler.py`, this
+suite fails until `crawler.rs`/`gait.rs` follow**; then record the fixtures again. 21 deliberate
+breaks of the ported fixes were each caught by the unit tests or the recorded `library` results.
+
+## 6. Quirk register (kept on purpose, unless marked fixed)
 
 | ID | Python behaviour reproduced |
 |---|---|
-| Q1 | `turn_right` frames 2–4 use `TURN_X1` as leg 4's **y** coordinate. |
-| Q2 | `do_action` alternates `stand_position` only for the exact names `forward`, `backward`, `turn left`, `turn right`, `turn left angle`, `turn right angle`; underscore spellings run the gait but do not alternate. |
-| Q3 | `do_step("stand")`/`("sit")` use frames precomputed in `__init__`: `"stand"` always includes the `ready` frame (6 frames), while `do_action("stand")` yields 5 after construction. |
+| Q1 | `turn_right` frames 2–4 use `TURN_X1` as leg 4's **y** coordinate. **Fixed** (`library_fixes`): `TURN_Y1`. |
+| Q2 | `do_action` alternates `stand_position` only for the exact names `forward`, `backward`, `turn left`, `turn right`, `turn left angle`, `turn right angle`; underscore spellings run the gait but do not alternate. **Fixed** (`library_fixes`): `_` and a space are the same. |
+| Q3 | `do_step("stand")`/`("sit")` use frames precomputed in `__init__`: `"stand"` always includes the `ready` frame (6 frames), while `do_action("stand")` yields 5 after construction. **Fixed** (`library_fixes`) as far as the state goes: the frames are still the precomputed ones, but they follow `stand_position == 1` and set `z_current`; `do_step` returns the servo angles. |
 | Q4 | Construction evaluates `move_list['stand']` then `['sit']`, leaving the MoveList in the sit state with `ready_state = 1`. |
-| Q5 | `cali_helper_web` always raises `TypeError` (`list.copy(None)`) after its second `do_step`; the `enter == 1` branch (saving offsets) is unreachable. |
-| Q6 | `cali_helper_web` edits `current_coord` legs **in place**, so the edit leaks into whatever those lists alias: `step_list` frames after `do_step("stand"/"sit")`, custom actions, caller lists, the `do_single_leg` default. |
-| Q7 | Mutable defaults `[50, 50, -33]` of `do_single_leg` and `mix_step` are shared process-wide. |
-| Q8 | `current_step_all_leg_value()` is a shallow copy (legs alias internal state); `current_step_leg_value()` copies the leg. |
+| Q5 | `cali_helper_web` always raises `TypeError` (`list.copy(None)`) after its second `do_step`; the `enter == 1` branch (saving offsets) is unreachable. **Fixed** (`library_fixes`): it saves, adding to the offset already there. |
+| Q6 | `cali_helper_web` edits `current_coord` legs **in place**, so the edit leaks into whatever those lists alias: `step_list` frames after `do_step("stand"/"sit")`, custom actions, caller lists, the `do_single_leg` default. **Fixed** (`library_fixes`): legs are copied when stored. |
+| Q7 | Mutable defaults `[50, 50, -33]` of `do_single_leg` and `mix_step` are shared process-wide. **Fixed** (`library_fixes`) in effect: nothing writes to them any more. |
+| Q8 | `current_step_all_leg_value()` is a shallow copy (legs alias internal state); `current_step_leg_value()` copies the leg. **Fixed** (`library_fixes`): the legs are copied. |
 | Q9 | `coord2polar` appends every (scaled) coordinate to `coord_temp`; direct calls grow it without bound. |
 | Q10 | `set_angle`: if any angle is clamped, `current_coord` is recomputed with `polar2coord` (rounded to 4 dp); if that raises, it prints `re : <msg>` and keeps the old value. The servos move either way. |
 | Q11 | `limit_angle` reports NaN as clamped (`NaN != NaN`). |
@@ -218,7 +231,7 @@ name the temporary file differ between the two (its random part).
 | Q19 | `Robot.calibration()` makes `servo_positions` the same list as `calibrate_position`, so later moves change it; `reset(list)` adopts the caller's list. |
 | Q20 | `servo_move(bpm=…)` can compute `max_step == 0` → `ZeroDivisionError`. |
 | Q21 | Failed I2C writes are retried 5 times, then silently ignored. |
-| Q22 | Unknown action with `step ≥ 1` sets `move_list.stand_position`, then prints `No such action` once; `step ≤ 0` prints nothing; the default custom slot `'my action'` is `None` → `TypeError`. |
+| Q22 | Unknown action with `step ≥ 1` sets `move_list.stand_position`, then prints `No such action` once; `step ≤ 0` prints nothing; the default custom slot `'my action'` is `None` → `TypeError`. **Fixed** (`library_fixes`): an empty custom slot prints `No such action` too. |
 | Q23 | Gait frames mix ints and floats; types flow into `current_coord`, return values and the offsets file. |
 | Q24 | `fileDB` creates the directory with `os.makedirs(mode=0o754)` (leaf only) and runs `sudo chmod 774 <file>` / `sudo chown -R <user>:<user> <dir>` through a shell, unquoted. **Hazard:** a path with spaces or shell characters splits into several words, and `chown -R` runs as root on each of them; `<dir>` for the default path is the whole of `~/.config`. First candidate for a phase 8 fix (quote the path, chown only the file). **Fixed** (on by default; see "The safe offsets file" in §5): the owner and mode of the file only, plus folders just created, by direct calls. |
 | Q25 | Every servo scans the bus and picks the first present of `0x14, 0x15, 0x16`, else `0x14`. |
@@ -231,17 +244,17 @@ name the temporary file differ between the two (its random part).
 |---|---|
 | D1 | A leg is exactly 3 numbers (type-enforced). Python raises `ValueError` on unpack otherwise. |
 | D2 | Ints are `i128`; a result outside it returns `PyExc::Unsupported` (Python uses bigints). `int / int` where either operand is not exactly representable as a float (|x| > 2^53 and inexact) is `Unsupported` (CPython divides those exactly). `int ** int` with an exponent beyond `u32`, `round(x, n<0)`, `int(s, 16)` beyond `i64`, and a negative float to a fractional power (Python returns a complex) are `Unsupported`. |
-| D3 | Action names: the 16 gaits (with Python's space→underscore rule) and custom actions behave identically; other plain identifiers fall back exactly like Python's `AttributeError`. Names Python would resolve to other `MoveList` attributes, evaluate as expressions, reject as syntax, or NFKC-normalise (non-ASCII) return `PyExc::Unsupported`. |
+| D3 | Action names: the 16 gaits (with Python's space→underscore rule) and custom actions behave identically; other plain identifiers fall back exactly like Python's `AttributeError`. Names Python would resolve to other `MoveList` attributes, evaluate as expressions, reject as syntax, or NFKC-normalise (non-ASCII) return `PyExc::Unsupported`. With `library_fixes` there is no such boundary: any other name is no action (`MoveList[name]` raises `KeyError`). |
 | D4 | NaN sign/payload is not compared. |
 | D5 | Messages follow CPython 3.13 (3.14 rewords some `math` errors). |
 | D6 | Text conversions need no Unicode database: Unicode whitespace is handled exactly (`strip`, `float()`, `int(s, 16)`), DEL ends the text as in CPython, but any other non-ASCII character in a number (Python accepts Unicode digits) and `repr()` of non-ASCII text in an error message return `Unsupported`. |
 | D7 | Aliasing: the handle API (`LegCell`, `SharedList`) reproduces Python list identity; the value API copies (= a Python caller that never mutates returned lists). |
 | D8 | Outer lists (frames, step lists, custom action lists) are copied on input; Python keeps the caller's list object in `add_action`. |
 | D9 | Unobservable internals are not modelled: PWM `_freq`, the module-global `timer` table, loggers, `last_move_time`. The `ZeroDivisionError` a zero prescaler/period would raise is kept. |
-| D10 | The default offsets path (`~/.config/.picrawler.config`) is resolved on first use, not at import. |
+| D10 | The default offsets path (`~/.config/.picrawler.config`) is resolved on first use, not at import. With `library_fixes` it is in the home of the user who ran `sudo`. |
 | D11 | Process-wide Python state (mutable defaults) is process-wide in Rust too; `reset_mutable_defaults()` exists for test isolation. |
 | D12 | Pins are integer channels; robot_hat's `"P<n>"` strings and float channels are not accepted. |
-| D13 | The offsets file must be valid UTF-8 for `fileDB.set` (Python raises `UnicodeDecodeError`, Rust `Unsupported`); `get` falls back to the default in both. Read, write and close failures are the same `OSError`s as Python's. A NUL byte in its path is `Unsupported`. |
+| D13 | The offsets file must be valid UTF-8 for `fileDB.set` (Python raises `UnicodeDecodeError`, Rust `Unsupported`); `get` falls back to the default in both. Read, write and close failures are the same `OSError`s as Python's. A NUL byte in its path is `Unsupported`. `migrate_offsets` treats a file that is not UTF-8 as holding no calibration; Python does too, unless the bad bytes come after the calibration line and past the first 8 KB, where it raises. |
 | D14 | Gait frames and custom actions hold leg lists only; other Python objects inside a frame (tuples, numbers, dicts) are not representable. |
 | D15 | Linux backend: shell output, the user name or a `command_path` result that is not valid UTF-8 is `Unsupported` (Python raises `UnicodeDecodeError` or returns surrogates). The fire-and-forget `os.popen` sends the command's stdout to `/dev/null`; Python closes the dropped pipe, so a command that prints would get `SIGPIPE` there (the `sudo chmod`/`chown` it runs print nothing). |
 
@@ -253,7 +266,7 @@ name the temporary file differ between the two (its random part).
 | 1–6 | Sections 1–6 with parity suites green | done |
 | 6b | Linux backend: written, reviewed, unit-tested and checked for the Pi targets; needs a Pi run (servo sweep, calibration file round trip, MCU reset) | written, unproven |
 | 7 | PyO3 bindings: proxy list types that keep Python identity semantics; rerun parity through them | later |
-| 8 | Quirk fixes (§6), on by default, each with its own expected outputs: Q24 + Q27 (safe offsets file) done in Python and Rust. Fixed in the Python library but **not in Rust yet**: Q1 (`turn_right` leg), Q2 (underscore names alternate legs), Q5 (`cali_helper_web` saves), Q6/Q8 (shared coordinate lists), `do_step("stand"/"sit")` keeping the tracked pose, and the offsets file in the `sudo` user's home | in progress |
+| 8 | Quirk fixes (§6), on by default, tested against Python's own fixed code: Q24 + Q27 (`safe_offsets_file`), and everything `picrawler/picrawler.py` fixed (`library_fixes`: Q1, Q2, Q3, Q5–Q8, Q22, the offsets file in the `sudo` user's home) | done; the other quirks are kept |
 | 9 | Rust motion examples and CLI | later |
 
 ## 9. Risks

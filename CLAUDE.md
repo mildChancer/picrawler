@@ -133,4 +133,4 @@ Servo offset calibration is stored at `~/.config/.picrawler.config` in the home 
 
 ## Rust port and the Python it is compared with
 
-The Rust port reproduces the original Python, quirks included, so its parity harness runs `rust/parity/reference/picrawler.py`, a frozen copy from before the gait and calibration fixes, not `picrawler/picrawler.py`. Don't edit the copy. `tests/test_picrawler.py` compares the current library with it. The fixes are not in the Rust port yet (rust/PLAN.md, phase 8).
+The Rust port (`rust/`, plan in `rust/PLAN.md`) matches two versions of the Python, chosen by `crawler::Fixes`: by default the current `picrawler/picrawler.py`, and with `Fixes::ORIGINAL` a frozen copy from before the gait and calibration fixes, `rust/parity/reference/picrawler.py` (don't edit it). The parity suite `library` compares against the current library, the others against the copy. **So a behaviour change in `picrawler/picrawler.py` needs the same change in `rust/picrawler/src/crawler.rs` or `gait.rs`**, then `python3 rust/parity/py/run.py --write-fixtures`. `tests/test_picrawler.py` compares the two Python versions with each other.
