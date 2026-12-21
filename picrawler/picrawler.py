@@ -1,8 +1,9 @@
 from robot_hat import Robot, utils
+from .offsets_file import SafeFileDB, migrate_offsets
 
+import contextlib
 import os
 import pwd
-import shutil
 import time
 import math
 
@@ -20,33 +21,35 @@ def _user_home():
     return os.path.expanduser('~')
 
 
-def _has_offsets(path):
+DEFAULT_OFFSET_FILE = os.path.join(_user_home(), '.config', '.picrawler.config')
+
+
+@contextlib.contextmanager
+def _safe_file_db():
+    """Make ``Robot.__init__`` build a ``SafeFileDB`` instead of
+    ``robot_hat.fileDB`` while a ``Picrawler`` is constructed."""
+    names = Robot.__init__.__globals__
+    if 'fileDB' not in names:
+        print('picrawler: this robot_hat version builds its offsets file differently; '
+              'using it unchanged')
+        yield
+        return
+    original = names['fileDB']
+    names['fileDB'] = SafeFileDB
     try:
-        with open(path) as f:
-            return any(line.split('=')[0].strip() == OFFSET_KEY for line in f)
-    except OSError:
-        return False
-
-
-def _migrate_offsets(old, new):
-    """
-    Older versions run with sudo saved the calibration in root's home.
-    Copy it over, unless the user's own file holds a more recent calibration.
-    """
-    if os.path.abspath(old) == os.path.abspath(new) or not _has_offsets(old):
-        return
-    if _has_offsets(new) and os.path.getmtime(new) >= os.path.getmtime(old):
-        return
-    os.makedirs(os.path.dirname(new), exist_ok=True)
-    shutil.copyfile(old, new)
-    print(f'Calibration data copied from {old} to {new}')
+        yield
+    finally:
+        names['fileDB'] = original
 
 
 class Picrawler(Robot):
     A = 48
     B = 78
     C = 33
-    OFFSET_FILE = os.path.join(_user_home(), '.config', '.picrawler.config')
+    OFFSET_FILE = DEFAULT_OFFSET_FILE
+    # Save the offsets file safely and change the owner of that file only
+    # (picrawler/offsets_file.py). False uses robot_hat's own fileDB.
+    SAFE_OFFSET_FILE = True
     PIN_LIST = [9, 10, 11, 3, 4, 5, 0, 1, 2, 6, 7, 8]
     # Actions that end with the supporting and lifting legs swapped
     GAIT_LIST = ["forward", "backward", "turn left", "turn right", "turn left angle", "turn right angle"]
@@ -56,9 +59,16 @@ class Picrawler(Robot):
         utils.reset_mcu()
         time.sleep(0.2)
 
-        _migrate_offsets(os.path.expanduser('~/.config/.picrawler.config'), self.OFFSET_FILE)
+        if self.OFFSET_FILE == DEFAULT_OFFSET_FILE:
+            # Older versions run with sudo saved the calibration in root's home
+            migrate_offsets(os.path.expanduser('~/.config/.picrawler.config'), self.OFFSET_FILE,
+                            OFFSET_KEY, os.environ.get('SUDO_USER'))
 
-        super().__init__(pin_list, db=self.OFFSET_FILE, name='picrawler', init_angles=init_angles)
+        if self.SAFE_OFFSET_FILE:
+            with _safe_file_db():
+                super().__init__(pin_list, db=self.OFFSET_FILE, name='picrawler', init_angles=init_angles)
+        else:
+            super().__init__(pin_list, db=self.OFFSET_FILE, name='picrawler', init_angles=init_angles)
 
         self.move_list = self.MoveList()
         self.move_list_add = {

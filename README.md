@@ -58,6 +58,34 @@ git clone --depth=1 https://github.com/sunfounder/picrawler.git
 sudo pip3 install ~/picrawler --break-system-packages
 ```
 
+#### Leaner copy on the Pi (optional)
+
+A full clone is fine: `pip3 install` only installs the `picrawler/` folder (about 120 KB), so
+the tests (`tests/`) and the Rust port (`rust/`) are never part of what the robot runs. They
+just take about 4 MB in `~/picrawler`.
+
+To leave them out of the folder as well, clone only what the robot needs: the library,
+the examples, the control app and the files at the top level (including `pyproject.toml`,
+which `pip3 install` needs). This uses git's sparse checkout (Raspberry Pi OS Bookworm or
+newer):
+
+```bash
+cd ~/
+git clone --depth=1 --filter=blob:none --sparse https://github.com/mildChancer/picrawler.git
+cd picrawler
+git sparse-checkout set picrawler examples picrawler-control
+sudo pip3 install ~/picrawler --break-system-packages
+```
+
+`git pull` updates it as usual and keeps skipping `tests/` and `rust/`. To slim down a full
+clone you already have, run the `git sparse-checkout set` line inside it. To get everything
+back:
+
+```bash
+cd ~/picrawler
+git sparse-checkout disable
+```
+
 ----------------------------------------------
 
 ## Examples
@@ -91,6 +119,9 @@ sudo python3 ~/picrawler/examples/1_move.py
 | 18 | `18_voice_active_crawler_gpt.py` | Voice AI with OpenAI GPT |
 | 19 | `19_voice_active_crawler_doubao.py` | Voice AI with Doubao (Chinese) |
 | 20 | `20_voice_active_crawler_ollama.py` | Voice AI with Ollama (local) |
+| 21 | `21_voice_active_crawler_ai.py` | Voice AI with a local model or Claude, set in `ai_settings.py` |
+| 22 | `22_ai_chat_test.py` | Text chat to test `ai_settings.py` |
+| 23 | `23_ai_connection_test.py` | Step-by-step check of the AI connection |
 | | `servo_zeroing.py` | Servo zeroing utility (not numbered) |
 
 ### API keys
@@ -102,6 +133,10 @@ not part of the repository (git ignores it), so create it yourself with the keys
 OPENAI_API_KEY = "your-openai-key"   # examples 17 and 18
 DOUBAO_API_KEY = "your-doubao-key"   # example 19
 ```
+
+Examples 21 to 23 read `examples/ai_settings.py` instead: copy `examples/ai_settings_template.py`
+to that name and edit it. To run the model on another computer, see
+[examples/remote_ai_setup.md](examples/remote_ai_setup.md).
 
 ----------------------------------------------
 

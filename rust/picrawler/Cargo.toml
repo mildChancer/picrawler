@@ -1,0 +1,15 @@
+[package]
+name = "picrawler"
+description = "Rust port of the SunFounder PiCrawler motion library and its Robot HAT servo driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Real hardware backend (i2c-dev ioctls, pinctrl, i2cdetect). Linux only.
+linux = []
+
+[dependencies]
+libc = "0.2"
